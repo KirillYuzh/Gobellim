@@ -11,6 +11,17 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 3. `docs/README.md` — task recipes.
 4. `examples/notebooks/README.md` — runnable, notebook-style scenarios.
 
+## Rail checks and protocols
+
+- Before handing off, run `make verify` and show the tail of its output. It
+  checks every Go module: format, build, vet, test, lint when available.
+- Protocols: `docs/agent/PLAN_PROTOCOL.md`, `docs/agent/BUGFIX_PROTOCOL.md`,
+  `docs/agent/HARNESS_AUDIT.md`, `docs/agent/FEATURE_MAP.md`,
+  `docs/agent/WORKAROUNDS.md`. Every `WORKAROUND(...)` or `shortcut:` marker in
+  Go code must be listed in `WORKAROUNDS.md`.
+- A repeated review comment becomes a test or linter, not a new paragraph;
+  workarounds listed in `BUGFIX_PROTOCOL.md` are forbidden.
+
 ## Rules
 
 - The model proposes; the Gate decides. Every model-initiated tool call goes
@@ -104,6 +115,9 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 - Tests use the standard library only. Validate with `make verify` (same command
   in CI) and paste the tail of its output. `testkit.DiscardAudit()` is the explicit
   sink for a test that ignores audit.
+- Plugins are separate modules at `plugins/<kind>/<name>` with their own `go.mod`,
+  `README.md` and a `testkit/contract` test. Create them with `tools/newplugin`;
+  do not hand-roll a plugin module.
 - Never log or persist prompt text, raw arguments, secrets or approval nonces.
   Audit events carry digests and labels, not values.
 - The `gobellim:"..."` tag subset is documented in `DESIGN.md` §5.3 and
@@ -117,22 +131,29 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
   `sensitivity` applies to strings and `[]string`. `time.Time`, `[]byte`, maps,
   pointers and embedded structs without an explicit `json` name are rejected at
   `NewTask`.
-- `DESIGN.md` lists P2 work (replay/diff, detectors, HTTP approval handlers,
+- `DESIGN.md` lists P2 work (detectors, HTTP approval handlers,
   OpenTelemetry, quorum, compensation, editing approved arguments) that is not
-  implemented. Do not claim it exists.
+  implemented. Do not claim it exists. Record/replay and decision diff live in
+  `plugins/model/replay/`.
 
 ## Layout
 
-| Path                    | What                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------ |
-| `*.go`                  | the root `gobellim` package: `Engine`, `Task`, `Tool`, `Gate`, labels, handles, schema, audit          |
-| `flow/`                 | sequential workflow, approval card, `Suspension` the application stores, `Store` interface, `MemStore` |
-| `store/sql/`            | `database/sql` claims adapter with `Prune`                                                             |
-| `plugins/audit/langfuse/`     | optional audit sink: batched trace/generation/span ingestion, dry-run mode                             |
-| `plugins/model/gigachat/`     | optional GigaChat model adapter: freemium OAuth, `functions`/`function_call` mapping                   |
-| `examples/notebooks/`   | runnable notebook-style scenarios: deterministic mocks and real GigaChat free-tier calls               |
-| `testkit/`              | fake model, authorizers, audit recorder                                                                |
-| `internal/importrules/` | stdlib-only dependency-direction test                                                                  |
-| `DESIGN.md`             | the specification                                                                                      |
-| `docs/`                 | how-to documentation                                                                                   |
-| `site/`                 | docs site                                                                                              |
+| Path                      | What                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `*.go`                    | the root `gobellim` package: `Engine`, `Task`, `Tool`, `Gate`, labels, handles, schema, audit          |
+| `flow/`                   | sequential workflow, approval card, `Suspension` the application stores, `Store` interface, `MemStore` |
+| `store/sql/`              | `database/sql` claims adapter with `Prune`                                                             |
+| `plugins/audit/langfuse/` | separate module: Langfuse audit sink (batched, dry-run)                                                |
+| `plugins/model/gigachat/` | separate module: GigaChat model adapter (OAuth, function calling)                                      |
+| `plugins/model/replay/`   | separate module: record/replay model adapter and Gate decision diff                                    |
+| `eval/`                   | deterministic development/CI scorers, experiment reports and diffs                                     |
+| `testkit/`                | fake model, authorizers, audit recorder                                                                |
+| `testkit/contract/`       | conformance checks for Model, ClaimStore and Sink ports                                                |
+| `tools/newplugin/`        | generator for new plugin modules under `plugins/<kind>/<name>`                                         |
+| `examples/app/`           | runnable HTTP example with mock data, GigaChat and approval flow                                       |
+| `examples/notebooks/`     | separate module: runnable notebook scenarios with mocks and GigaChat free tier                         |
+| `internal/importrules/`   | stdlib-only dependency, structure and documentation checks                                             |
+| `internal/docscheck/`     | documentation guard against retired API names                                                          |
+| `DESIGN.md`               | the specification                                                                                      |
+| `docs/`                   | how-to documentation                                                                                   |
+| `site/`                   | docs site                                                                                              |
