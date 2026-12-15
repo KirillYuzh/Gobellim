@@ -50,7 +50,10 @@ func NewMemClaims() *MemClaims {
 }
 
 // Claim records nonce once and reports whether this caller won the race.
-func (m *MemClaims) Claim(_ context.Context, nonce string, expiresAt time.Time) (bool, error) {
+func (m *MemClaims) Claim(ctx context.Context, nonce string, expiresAt time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()

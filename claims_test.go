@@ -26,4 +26,13 @@ func TestMemClaims(t *testing.T) {
 	if ok, _ := m.Claim(ctx, "n2", time.Now().Add(time.Hour)); !ok {
 		t.Fatal("Forget did not drop the expired nonce")
 	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if ok, err := m.Claim(canceled, "n3", time.Now().Add(time.Hour)); err == nil || ok {
+		t.Fatalf("claim with canceled context: ok=%v err=%v", ok, err)
+	}
+	if ok, _ := m.Claim(ctx, "n3", time.Now().Add(time.Hour)); !ok {
+		t.Fatal("canceled claim consumed the nonce")
+	}
 }
