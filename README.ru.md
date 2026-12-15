@@ -170,9 +170,9 @@ refund := gobellim.Tool[RefundArgs, RefundResult]{
 }
 
 engine, err := gobellim.New(
-	gobellim.WithModel(model),               // ваш адаптер; см. plugins/gigachat
+	gobellim.WithModel(model),               // ваш адаптер; см. plugins/model/gigachat
 	gobellim.WithAuthorizer(existing),       // ваш RBAC/ACL
-	gobellim.WithAudit(gobellim.SlogSink{}), // обязателен; или plugins/langfuse
+	gobellim.WithAudit(gobellim.SlogSink{}), // обязателен; или plugins/audit/langfuse
 	gobellim.WithLimits(gobellim.Limits{
 		MaxInputBytes:  32 << 10,
 		MaxOutputBytes: 16 << 10,
@@ -401,7 +401,7 @@ engine, err := gobellim.New(
 )
 ```
 
-`plugins/gigachat` — адаптер модели: freemium OAuth и маппинг
+`plugins/model/gigachat` — адаптер модели: freemium OAuth и маппинг
 `functions`/`function_call`. Запускаемые сценарии — в
 [`examples/notebooks`](./examples/notebooks/README.md).
 
@@ -453,8 +453,8 @@ cd site && npm install && npm run dev
 - [`docs/README.md`](./docs/README.md) — how-to.
 - [`examples/notebooks`](./examples/notebooks/README.md) — запускаемые сценарии,
   моки и реальный GigaChat free tier.
-- [`plugins/langfuse`](./plugins/langfuse) — audit sink.
-- [`plugins/gigachat`](./plugins/gigachat) — model adapter.
+- [`plugins/audit/langfuse`](./plugins/audit/langfuse) — audit sink.
+- [`plugins/model/gigachat`](./plugins/model/gigachat) — model adapter.
 
 ## Участие
 
