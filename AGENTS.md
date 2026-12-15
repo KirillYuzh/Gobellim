@@ -101,9 +101,9 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 - A `Suspension` is signed with the same `Sealer` as a `PendingAction`, and
   `Resume` rejects an object the flow did not issue with `ErrFlowDrift`. Do not
   drop the proof to make a round-trip through a client work.
-- Tests use the standard library only. Validate with
-  `go build ./... && go vet ./... && go test ./... -race -shuffle=on`.
-  `testkit.DiscardAudit()` is the explicit sink for a test that ignores audit.
+- Tests use the standard library only. Validate with `make verify` (same command
+  in CI) and paste the tail of its output. `testkit.DiscardAudit()` is the explicit
+  sink for a test that ignores audit.
 - Never log or persist prompt text, raw arguments, secrets or approval nonces.
   Audit events carry digests and labels, not values.
 - The `gobellim:"..."` tag subset is documented in `DESIGN.md` §5.3 and
