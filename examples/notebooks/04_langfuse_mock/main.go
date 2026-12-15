@@ -10,7 +10,7 @@ import (
 
 	gobellim "github.com/KirillYuzh/Gobellim"
 	"github.com/KirillYuzh/Gobellim/examples/notebooks/notebook"
-	"github.com/KirillYuzh/Gobellim/plugins/langfuse"
+	"github.com/KirillYuzh/Gobellim/plugins/audit/langfuse"
 	"github.com/KirillYuzh/Gobellim/testkit"
 )
 

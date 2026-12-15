@@ -64,8 +64,8 @@ export LANGFUSE_HOST='https://cloud.langfuse.com'
 - Мок-ноутбуки детерминированы: `testkit.FakeModel` проигрывает сценарий, а
   `testkit.AllowAll` заменяет RBAC. Это сделано, чтобы показать именно Gate и
   provenance, а не поведение конкретной модели.
-- В реальных ноутбуках используется `plugins/gigachat`. GigaChat не гарантирует
+- В реальных ноутбуках используется `plugins/model/gigachat`. GigaChat не гарантирует
   JSON schema, поэтому адаптер добавляет инструкцию к system prompt, снимает
   markdown-обёртку, а core всё равно строго декодирует и валидирует ответ.
-- `plugins/langfuse` отправляет только то, что уже есть в audit event: labels,
+- `plugins/audit/langfuse` отправляет только то, что уже есть в audit event: labels,
   digest, decision, latency и токены. Prompt text и сырые аргументы не уходят.

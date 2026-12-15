@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	gobellim "github.com/KirillYuzh/Gobellim"
+	"github.com/KirillYuzh/Gobellim/testkit/contract"
 )
 
 func sampleEvents(t *testing.T) []gobellim.Event {
@@ -31,6 +33,19 @@ func sampleEvents(t *testing.T) []gobellim.Event {
 			RuleIDs: []string{"read"}, ArgsDigest: "abc", Integrity: gobellim.Derived, Sensitivity: gobellim.Public,
 		},
 		{Kind: gobellim.EventTaskCompleted, Time: now, RunID: "run-1", Task: "triage", ModelCalls: 1, ToolCalls: 1},
+	}
+}
+
+func TestSinkContract(t *testing.T) {
+	sink, err := New(Config{DryRun: true, Writer: io.Discard, BatchSize: 16, FlushInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract.CheckSink(t, sink)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := sink.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

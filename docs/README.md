@@ -47,9 +47,9 @@ refund := gobellim.Tool[RefundArgs, RefundResult]{
 }
 
 engine, err := gobellim.New(
-	gobellim.WithModel(model),          // ваш адаптер; есть plugins/gigachat
+	gobellim.WithModel(model),          // ваш адаптер; есть plugins/model/gigachat
 	gobellim.WithAuthorizer(existing),  // ваш RBAC/ACL
-	gobellim.WithAudit(auditSink),      // например, plugins/langfuse
+	gobellim.WithAudit(auditSink),      // например, plugins/audit/langfuse
 )
 task, err := gobellim.NewTask[TicketInput, TriageOutput](engine, gobellim.TaskConfig{
 	Name:        "ticket.triage",

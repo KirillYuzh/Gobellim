@@ -169,9 +169,9 @@ refund := gobellim.Tool[RefundArgs, RefundResult]{
 }
 
 engine, err := gobellim.New(
-	gobellim.WithModel(model),               // your adapter; see plugins/gigachat
+	gobellim.WithModel(model),               // your adapter; see plugins/model/gigachat
 	gobellim.WithAuthorizer(existing),       // your RBAC/ACL
-	gobellim.WithAudit(gobellim.SlogSink{}), // required; or plugins/langfuse
+	gobellim.WithAudit(gobellim.SlogSink{}), // required; or plugins/audit/langfuse
 	gobellim.WithLimits(gobellim.Limits{
 		MaxInputBytes:  32 << 10,
 		MaxOutputBytes: 16 << 10,
@@ -399,7 +399,7 @@ engine, err := gobellim.New(
 )
 ```
 
-`plugins/gigachat` is a model adapter: freemium OAuth and the
+`plugins/model/gigachat` is a model adapter: freemium OAuth and the
 `functions`/`function_call` mapping. Runnable scenarios live in
 [`examples/notebooks`](./examples/notebooks/README.md).
 
@@ -451,8 +451,8 @@ cd site && npm install && npm run dev
 - [`docs/README.md`](./docs/README.md) — the how-to guide.
 - [`examples/notebooks`](./examples/notebooks/README.md) — runnable scenarios,
   mocks and real GigaChat free-tier calls.
-- [`plugins/langfuse`](./plugins/langfuse) — audit sink.
-- [`plugins/gigachat`](./plugins/gigachat) — model adapter.
+- [`plugins/audit/langfuse`](./plugins/audit/langfuse) — audit sink.
+- [`plugins/model/gigachat`](./plugins/model/gigachat) — model adapter.
 
 ## Contributing
 

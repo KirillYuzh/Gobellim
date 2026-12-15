@@ -11,6 +11,7 @@ import (
 	"time"
 
 	gobellim "github.com/KirillYuzh/Gobellim"
+	"github.com/KirillYuzh/Gobellim/testkit/contract"
 )
 
 type testEnv struct {
@@ -71,6 +72,11 @@ func newTestEnv(t *testing.T) (*testEnv, *Model) {
 	return env, m
 }
 
+func TestModelContract(t *testing.T) {
+	_, m := newTestEnv(t)
+	contract.CheckModel(t, m)
+}
+
 func TestChatMapsRequestAndResponse(t *testing.T) {
 	env, m := newTestEnv(t)
 	req := gobellim.Request{
@@ -119,6 +125,53 @@ func TestChatMapsRequestAndResponse(t *testing.T) {
 	}
 }
 
+func TestAssistantToolCallArgumentsStayObject(t *testing.T) {
+	env, m := newTestEnv(t)
+	_, err := m.Chat(context.Background(), gobellim.Request{
+		Messages: []gobellim.Message{
+			{Role: gobellim.RoleUser, Content: "list"},
+			{Role: gobellim.RoleAssistant, ToolCalls: []gobellim.ToolCall{{ID: "c1", Name: "orders.list", Args: `{"scope":"demo"}`}}},
+			{Role: gobellim.RoleTool, Name: "orders.list", Content: `{"orders":[]}`},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, _ := env.lastChat.Load().(chatRequest)
+	if len(sent.Messages) < 2 || sent.Messages[1].FunctionCall == nil {
+		t.Fatalf("messages = %+v", sent.Messages)
+	}
+	if string(sent.Messages[1].FunctionCall.Arguments) != `{"scope":"demo"}` {
+		t.Fatalf("arguments = %s, want JSON object", sent.Messages[1].FunctionCall.Arguments)
+	}
+}
+
+func TestEmptyToolSchemaGetsProperties(t *testing.T) {
+	env, m := newTestEnv(t)
+	_, err := m.Chat(context.Background(), gobellim.Request{
+		Messages: []gobellim.Message{{Role: gobellim.RoleUser, Content: "list orders"}},
+		Tools: []gobellim.ToolSpec{{
+			Name:        "orders.list",
+			Description: "list orders",
+			Schema:      json.RawMessage(`{"type":"object","additionalProperties":false}`),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, _ := env.lastChat.Load().(chatRequest)
+	if len(sent.Functions) != 1 {
+		t.Fatalf("functions = %+v", sent.Functions)
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(sent.Functions[0].Parameters, &params); err != nil {
+		t.Fatalf("parameters = %s: %v", sent.Functions[0].Parameters, err)
+	}
+	if _, ok := params["properties"]; !ok {
+		t.Fatalf("parameters missing properties: %s", sent.Functions[0].Parameters)
+	}
+}
+
 func TestToolCall(t *testing.T) {
 	env := &testEnv{mux: http.NewServeMux()}
 	env.mux.HandleFunc("/oauth", func(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +211,52 @@ func TestToolCall(t *testing.T) {
 	}
 	if resp.Message.ToolCalls[0].Name != "orders.read" || resp.Message.ToolCalls[0].Args != `{"id":"A-1"}` {
 		t.Fatalf("tool call = %+v", resp.Message.ToolCalls[0])
+	}
+	if resp.FinishReason != gobellim.FinishToolCalls {
+		t.Fatalf("finish = %v", resp.FinishReason)
+	}
+}
+
+func TestToolCallWithObjectArguments(t *testing.T) {
+	env := &testEnv{mux: http.NewServeMux()}
+	env.mux.HandleFunc("/oauth", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "tok",
+			"expires_at":   time.Now().Add(time.Hour).UnixMilli(),
+		})
+	})
+	env.mux.HandleFunc("/api/v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"role":          "assistant",
+					"content":       "",
+					"function_call": map[string]any{"name": "orders.list", "arguments": map[string]any{"scope": "demo"}},
+				},
+				"finish_reason": "function_call",
+			}},
+			"model": "GigaChat",
+		})
+	})
+	server := httptest.NewServer(env.mux)
+	defer server.Close()
+
+	m, err := New(Config{AuthKey: "key", BaseURL: server.URL + "/api/v1", OAuthURL: server.URL + "/oauth"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := m.Chat(context.Background(), gobellim.Request{
+		Messages: []gobellim.Message{{Role: gobellim.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Message.ToolCalls) != 1 {
+		t.Fatalf("tool calls = %+v", resp.Message.ToolCalls)
+	}
+	tc := resp.Message.ToolCalls[0]
+	if tc.Name != "orders.list" || tc.Args != `{"scope":"demo"}` {
+		t.Fatalf("tool call = %+v", tc)
 	}
 	if resp.FinishReason != gobellim.FinishToolCalls {
 		t.Fatalf("finish = %v", resp.FinishReason)
