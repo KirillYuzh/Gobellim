@@ -16,15 +16,73 @@ linters:
     - unused
     - noctx
     - gosec
+    - forbidigo
+    - depguard
   settings:
+    forbidigo:
+      forbid:
+        - pattern: '^fmt\.F?Print(f|ln)?$'
+        - pattern: '^os\.(Getenv|LookupEnv)$'
+      analyze-types: true
+      exclude-godoc-examples: true
+    depguard:
+      rules:
+        core-boundaries:
+          list-mode: lax
+          files:
+            - "!**/*_test.go"
+            - "!**/flow/**"
+            - "!**/store/**"
+            - "!**/testkit/**"
+            - "!**/internal/**"
+            - "!**/tools/**"
+            - "!**/eval/**"
+            - "!**/examples/**"
+            - "!**/plugins/**"
+          deny:
+            - pkg: github.com/KirillYuzh/Gobellim/flow
+              desc: core must not import optional packages; wire them explicitly
+            - pkg: github.com/KirillYuzh/Gobellim/testkit
+              desc: core must not import test helpers
+            - pkg: github.com/KirillYuzh/Gobellim/store/sql
+              desc: core must not import optional adapters
+            - pkg: github.com/KirillYuzh/Gobellim/eval
+              desc: eval is a development package, not a core dependency
+            - pkg: github.com/KirillYuzh/Gobellim/plugins
+              desc: plugins are separate modules; never imported by core
+        plugin-boundaries:
+          list-mode: lax
+          files:
+            - "**/plugins/**/*.go"
+            - "!**/*_test.go"
+          deny:
+            - pkg: github.com/KirillYuzh/Gobellim/testkit
+              desc: plugins must not import test helpers in production code
+            - pkg: github.com/KirillYuzh/Gobellim/flow
+              desc: plugins import only the root port package
+            - pkg: github.com/KirillYuzh/Gobellim/eval
+              desc: plugins must not depend on eval
     gosec:
       severity: medium
       confidence: medium
-      excludes:
-        # The SQL adapter builds a query from a table name that it validates
-        # with a strict identifier regex before use.
-        - G201
-        - G202
+  exclusions:
+    rules:
+      # Forbid Print/Getenv only in library code: examples, CLI tools and tests may use them.
+      - path: ^examples/
+        linters:
+          - forbidigo
+      - path: ^tools/
+        linters:
+          - forbidigo
+      - path: _test\.go$
+        linters:
+          - forbidigo
+      # The SQL adapter validates the table name with a strict identifier regex
+      # before building the query; keep the gosec exception local to that file.
+      - path: store/sql/sql\.go
+        linters:
+          - gosec
+        text: "G201|G202"
 
 formatters:
   enable:

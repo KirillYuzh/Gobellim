@@ -1,13 +1,44 @@
 GO       ?= go
-GOFUMPT  ?= gofumpt
-GOLANGCI ?= golangci-lint
+# Prefer tools on PATH; fall back to the checked-in copies under .bin.
+GOFUMPT  ?= $(shell command -v gofumpt 2>/dev/null || echo "$(CURDIR)/.bin/gofumpt")
+GOLANGCI ?= $(shell command -v golangci-lint 2>/dev/null || echo "$(CURDIR)/.bin/golangci-lint")
 
-.PHONY: check check-full build vet test lint fmt fmt-check tidy tidy-check vuln
+.PHONY: check check-full verify build vet test lint fmt fmt-check tidy tidy-check vuln
 
 # Core gate: one module, no native libraries, no external services.
 check: fmt-check build vet test
 
 check-full: check lint vuln
+
+# Unified gate for every Go module in the repository. Nested modules (such as
+# plugins/<kind>/<name>) are excluded by ./... from the root, so each go.mod is
+# walked explicitly. Formatting and lint are skipped when the tool is missing.
+verify:
+	@set -eu; \
+	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
+	fumpt="$(GOFUMPT)"; \
+	lint="$(GOLANGCI)"; \
+	if [ -x "$$fumpt" ] || command -v "$$fumpt" >/dev/null 2>&1; then fumpt_ok=1; else fumpt_ok=0; echo "verify: gofumpt not found, formatting check skipped"; fi; \
+	if [ -x "$$lint" ] || command -v "$$lint" >/dev/null 2>&1; then lint_ok=1; else lint_ok=0; echo "verify: golangci-lint not found, lint skipped"; fi; \
+	if [ "$${CI:-}" = "true" ] && [ "$$fumpt_ok" = 0 -o "$$lint_ok" = 0 ]; then echo "verify: required tools are missing in CI"; exit 1; fi; \
+	for mod in $$mods; do \
+		dir=$$(dirname "$$mod"); \
+		echo "==> verify module $$dir"; \
+		( cd "$$dir" && $(GO) build ./... && $(GO) vet ./... && $(GO) test ./... -race -shuffle=on -count=1 ) || exit 1; \
+		if [ "$$fumpt_ok" = 1 ]; then \
+			out=$$(cd "$$dir" && "$$fumpt" -l .) || exit 1; \
+			if [ -n "$$out" ]; then \
+				echo "gofumpt: files in $$dir need formatting:"; \
+				echo "$$out"; \
+				echo "run 'make fmt' to fix"; \
+				exit 1; \
+			fi; \
+		fi; \
+		if [ "$$lint_ok" = 1 ]; then \
+			( cd "$$dir" && "$$lint" run ) || exit 1; \
+		fi; \
+	done; \
+	echo "verify: ok"
 
 build:
 	@$(GO) build ./...
@@ -25,16 +56,27 @@ vuln:
 	@$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 fmt:
-	@$(GOFUMPT) -w .
+	@set -eu; \
+	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
+	for mod in $$mods; do \
+		dir=$$(dirname "$$mod"); \
+		( cd "$$dir" && $(GOFUMPT) -w . ); \
+	done
 
 fmt-check:
-	@out="$$($(GOFUMPT) -l .)"; \
-	if [ -n "$$out" ]; then \
-		echo "gofmt: the following files need formatting:"; \
-		echo "$$out"; \
-		echo "run 'make fmt' to fix"; \
-		exit 1; \
-	fi
+	@set -eu; \
+	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
+	bad=0; \
+	for mod in $$mods; do \
+		dir=$$(dirname "$$mod"); \
+		out=$$(cd "$$dir" && $(GOFUMPT) -l .); \
+		if [ -n "$$out" ]; then \
+			echo "gofumpt: $$dir needs formatting:"; \
+			echo "$$out"; \
+			bad=1; \
+		fi; \
+	done; \
+	if [ "$$bad" = 1 ]; then echo "run 'make fmt' to fix"; exit 1; fi
 
 tidy:
 	@$(GO) mod tidy
