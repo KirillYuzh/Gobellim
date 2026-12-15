@@ -125,8 +125,8 @@ gobellim/
   audit.go              # события и интерфейс Sink
   errors.go
   flow/                 # sequential workflow, suspension, resume
-  plugins/langfuse/     # optional audit sink
-  plugins/gigachat/     # optional GigaChat model adapter
+  plugins/audit/langfuse/     # optional audit sink
+  plugins/model/gigachat/     # optional GigaChat model adapter
   detect/               # необязательные сигнальные детекторы
   testkit/              # FakeModel, scripted tools, fake clock, malicious cases
   replay/               # replay policy decisions и diff
@@ -138,7 +138,7 @@ gobellim/
 
 `flow`, `detect`, `httpapproval`, `otel`, `model/*` и `store/*` не должны создавать неявные зависимости core от своих внешних библиотек. В первом прототипе допустимо держать часть файлов в одном Go-пакете; границы на диаграмме — прежде всего границы ответственности.
 
-Реализованы корневой пакет, `flow/`, `store/sql/`, `testkit/`, `plugins/langfuse/` и `plugins/gigachat/`. `detect/`, `replay/`, `httpapproval/` и `otel/` — P2 и в текущем дереве отсутствуют.
+Реализованы корневой пакет, `flow/`, `store/sql/`, `testkit/`, `plugins/audit/langfuse/` и `plugins/model/gigachat/`. `detect/`, `replay/`, `httpapproval/` и `otel/` — P2 и в текущем дереве отсутствуют.
 
 ### Поток запроса
 
@@ -724,7 +724,7 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 | P2        | Sealed continuation, replay/diff, policy migrations, quorum, compensation                                                    | Regression suite показывает decision diff и тестирует отказ при policy drift.                                                |
 | P2        | Model/HTTP adapters, OTel                                                                                                    | Подключаются отдельно и не попадают в обязательные зависимости core.                                                         |
 
-P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/gigachat` (model adapter) и `plugins/langfuse` (audit sink). P2 (sealed continuation, replay/diff, policy migrations, quorum, compensation, `detect`, `httpapproval`, `otel`, `Edit` аргументов) — нет.
+P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat` (model adapter) и `plugins/audit/langfuse` (audit sink). P2 (sealed continuation, replay/diff, policy migrations, quorum, compensation, `detect`, `httpapproval`, `otel`, `Edit` аргументов) — нет.
 
 ### Демо
 

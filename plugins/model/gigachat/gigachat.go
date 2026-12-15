@@ -191,7 +191,7 @@ func (m *Model) decode(resp *http.Response) (gobellim.Response, error) {
 	msg := gobellim.Message{Role: gobellim.RoleAssistant, Content: stripFences(choice.Message.Content)}
 	finish := mapFinish(choice.FinishReason)
 	if fc := choice.Message.FunctionCall; fc != nil && fc.Name != "" {
-		msg.ToolCalls = []gobellim.ToolCall{{ID: newID("call_"), Name: fc.Name, Args: fc.Arguments}}
+		msg.ToolCalls = []gobellim.ToolCall{{ID: newID("call_"), Name: fc.Name, Args: fc.argumentsString()}}
 		finish = gobellim.FinishToolCalls
 	}
 	return gobellim.Response{
@@ -284,7 +284,10 @@ func (m *Model) basicAuth() string {
 func (m *Model) encode(req gobellim.Request) ([]byte, error) {
 	schema := ""
 	if len(req.JSONSchema) > 0 {
-		schema = "\n\nReturn only a JSON object matching this schema. Do not wrap it in markdown.\n" + string(req.JSONSchema)
+		// Be explicit: GigaChat otherwise sometimes echoes the schema wrapper
+		// ({"type":"object","properties":{...}}) as the answer.
+		schema = "\n\nReturn only a JSON object matching this schema. Fill in the fields with values; " +
+			"do not return the schema itself or wrap the object in \"properties\". Do not wrap it in markdown.\n" + string(req.JSONSchema)
 	}
 	messages := make([]chatMessage, 0, len(req.Messages))
 	schemaAdded := false
@@ -296,7 +299,7 @@ func (m *Model) encode(req gobellim.Request) ([]byte, error) {
 		case gobellim.RoleAssistant:
 			if len(msg.ToolCalls) > 0 {
 				tc := msg.ToolCalls[0]
-				cm.FunctionCall = &functionCall{Name: tc.Name, Arguments: tc.Args}
+				cm.FunctionCall = &functionCall{Name: tc.Name, Arguments: requestArguments(tc.Args)}
 			}
 		case gobellim.RoleSystem:
 			if schema != "" && !schemaAdded {
@@ -316,14 +319,10 @@ func (m *Model) encode(req gobellim.Request) ([]byte, error) {
 		MaxTokens: req.MaxTokens,
 	}
 	for _, tool := range req.Tools {
-		params := tool.Schema
-		if len(params) == 0 {
-			params = json.RawMessage(`{"type":"object"}`)
-		}
 		out.Functions = append(out.Functions, function{
 			Name:        tool.Name,
 			Description: tool.Description,
-			Parameters:  params,
+			Parameters:  toolParameters(tool.Schema),
 		})
 	}
 	if len(out.Functions) > 0 {
@@ -334,6 +333,28 @@ func (m *Model) encode(req gobellim.Request) ([]byte, error) {
 		return nil, fmt.Errorf("gigachat: encode request: %w", err)
 	}
 	return body, nil
+}
+
+// toolParameters fills in an empty properties object when a schema omits it.
+// gobellim omits properties for a tool with no arguments; GigaChat rejects
+// such a function with 422 "Field 'properties' is missing".
+func toolParameters(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{"type":"object","properties":{}}`)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return raw
+	}
+	if _, ok := obj["properties"]; ok {
+		return raw
+	}
+	obj["properties"] = json.RawMessage(`{}`)
+	params, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return params
 }
 
 type chatRequest struct {
@@ -352,8 +373,47 @@ type chatMessage struct {
 }
 
 type functionCall struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// requestArguments emits the arguments as a JSON object: GigaChat rejects a
+// string here with 400 invalid JSON syntax. Empty arguments become {}.
+func requestArguments(args string) json.RawMessage {
+	raw := bytes.TrimSpace([]byte(args))
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	if json.Valid(raw) {
+		return raw
+	}
+	quoted, err := json.Marshal(args)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return quoted
+}
+
+// responseFunctionCall accepts both shapes GigaChat uses for arguments: a JSON
+// string (the legacy OpenAI shape) and a JSON object (the current GigaChat
+// response shape). Core expects the arguments as a JSON string.
+type responseFunctionCall struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func (fc responseFunctionCall) argumentsString() string {
+	raw := bytes.TrimSpace(fc.Arguments)
+	if len(raw) == 0 {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return s
+		}
+	}
+	return string(raw)
 }
 
 type function struct {
@@ -365,9 +425,9 @@ type function struct {
 type chatResponse struct {
 	Choices []struct {
 		Message struct {
-			Role         string        `json:"role"`
-			Content      string        `json:"content"`
-			FunctionCall *functionCall `json:"function_call"`
+			Role         string                `json:"role"`
+			Content      string                `json:"content"`
+			FunctionCall *responseFunctionCall `json:"function_call"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`

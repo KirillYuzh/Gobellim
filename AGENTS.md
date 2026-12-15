@@ -128,8 +128,8 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 | `*.go`                  | the root `gobellim` package: `Engine`, `Task`, `Tool`, `Gate`, labels, handles, schema, audit          |
 | `flow/`                 | sequential workflow, approval card, `Suspension` the application stores, `Store` interface, `MemStore` |
 | `store/sql/`            | `database/sql` claims adapter with `Prune`                                                             |
-| `plugins/langfuse/`     | optional audit sink: batched trace/generation/span ingestion, dry-run mode                             |
-| `plugins/gigachat/`     | optional GigaChat model adapter: freemium OAuth, `functions`/`function_call` mapping                   |
+| `plugins/audit/langfuse/`     | optional audit sink: batched trace/generation/span ingestion, dry-run mode                             |
+| `plugins/model/gigachat/`     | optional GigaChat model adapter: freemium OAuth, `functions`/`function_call` mapping                   |
 | `examples/notebooks/`   | runnable notebook-style scenarios: deterministic mocks and real GigaChat free-tier calls               |
 | `testkit/`              | fake model, authorizers, audit recorder                                                                |
 | `internal/importrules/` | stdlib-only dependency-direction test                                                                  |
