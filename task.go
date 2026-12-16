@@ -164,8 +164,14 @@ func NewTask[In, Out any](e *Engine, cfg TaskConfig) (*Task[In, Out], error) {
 	if err != nil {
 		return nil, err
 	}
+	if contextTypeOf(reflect.TypeOf((*Out)(nil)).Elem()) {
+		return nil, fmt.Errorf("%w: Context is not allowed as a task output", ErrInvalidConfig)
+	}
 	out, err := schemaFor[Out]()
 	if err != nil {
+		return nil, err
+	}
+	if err := out.checkOutputTags(); err != nil {
 		return nil, err
 	}
 	if err := validatePrincipalSources(in); err != nil {

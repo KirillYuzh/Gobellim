@@ -73,6 +73,8 @@ type Event struct {
 	CompletionTokens int
 	TotalTokens      int
 	ToolCalls        int
+	Collection       string
+	Hits             int
 	Error            string
 }
 
@@ -145,6 +147,10 @@ func (s SlogSink) Emit(ctx context.Context, e Event) {
 	}
 	if e.ToolCalls > 0 {
 		attrs = append(attrs, slog.Int("tool_calls", e.ToolCalls))
+	}
+	add("collection", e.Collection)
+	if e.Hits != 0 {
+		attrs = append(attrs, slog.Int("hits", e.Hits))
 	}
 	add("error", e.Error)
 	l.LogAttrs(ctx, slog.LevelInfo, "gobellim.audit", attrs...)
