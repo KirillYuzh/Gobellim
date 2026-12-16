@@ -17,8 +17,9 @@
 - `make verify` — единственная команда локально и в CI (`test` job workflow
   `ci.yml`). Она обходит все `go.mod` (корень, `examples/app`,
   `examples/notebooks`, `plugins/model/gigachat`, `plugins/model/replay`,
-  `plugins/audit/langfuse`):
-  build, vet, test с `-race -shuffle=on -count=1`, gofumpt и golangci-lint.
+  `plugins/model/openai`, `plugins/model/anthropic`, `plugins/audit/langfuse`,
+  `plugins/audit/otel`): build, vet, test с `-race -shuffle=on -count=1`,
+  gofumpt и golangci-lint.
 - В CI при отсутствии gofumpt или golangci-lint `make verify` падает; локально
   печатает предупреждение до запуска проверок.
 - Не входят в `make verify`: `tidy-check`, `vuln` и бенчмарк из CI.
@@ -41,6 +42,8 @@
   пути роняет тест, Go-каталог без строки в карте тоже.
 - `tools/newplugin` создаёт скелет `plugins/<kind>/<name>`: `go.mod`,
   `README.md`, реализацию порта, conformance-тест и строку в карте фич.
+- `testkit/contract` покрывает `Model`, `StreamingModel`, `ClaimStore` и
+  `Sink`; streaming-адаптеры обязаны пройти `CheckStreamingModel`.
 
 ## Осознанные ограничения
 
@@ -50,6 +53,9 @@
   запрет покрывает корневой пакет, где часы уже есть.
 - Контракт `Sink` проверяет конкурентность и отсутствие блокировки; отсутствие
   секретов в конкретном экспортёре проверяется тестами этого экспортёра.
+- `plugins/audit/otel` — отдельный модуль с официальным OpenTelemetry SDK;
+  корневой `go.mod` остаётся stdlib-only. Проверка отсутствия prompt/аргументов
+  в атрибутах живёт в тестах этого модуля.
 
 ## Открытые вопросы
 

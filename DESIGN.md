@@ -2,7 +2,7 @@
 
 > **Рабочее название:** `gobellim` — небольшая Go-библиотека для безопасного добавления одного LLM use-case в существующий микросервис.
 >
-> **Статус:** design draft v0.2. Реализованы P0 и P1 (см. §14); P2 — нет. Все показатели производительности — цели для проверки, а не измеренные результаты. API ниже описывает реализованную поверхность, кроме явно помеченных P2-частей.
+> **Статус:** design draft v0.2. Реализованы P0, P1 и часть P2: replay/diff, streaming-обновления `Task`, OpenAI-compatible и Anthropic адаптеры, OTel audit sink, live-eval сэмплер. Не реализованы sealed continuation, policy migrations, quorum, compensation, `detect`, `httpapproval` и `Edit` аргументов. Все показатели производительности — цели для проверки, а не измеренные результаты. API ниже описывает реализованную поверхность, кроме явно помеченных нереализованных частей.
 
 ## Кратко
 
@@ -123,12 +123,17 @@ gobellim/
   policy.go             # Authorizer, Decision, Operation
   schema.go             # поддерживаемое подмножество тегов/валидации
   audit.go              # события и интерфейс Sink
+  stream.go             # опциональный StreamingModel и StreamUpdate
   errors.go
   flow/                 # sequential workflow, suspension, resume
   plugins/audit/langfuse/ # optional audit sink: separate Go module
+  plugins/audit/otel/     # optional OTel audit sink: separate Go module
   plugins/model/gigachat/ # optional GigaChat model adapter: separate Go module
+  plugins/model/openai/   # optional OpenAI-compatible adapter: separate Go module
+  plugins/model/anthropic/ # optional Anthropic Messages adapter: separate Go module
   plugins/model/replay/   # optional record/replay model adapter: separate Go module
-  eval/                 # deterministic development/CI scorers and diffs
+  eval/                 # deterministic development/CI scorers, live sampler and diffs
+  docs/adr/             # принятые архитектурные решения
   detect/               # необязательные сигнальные детекторы
   testkit/              # FakeModel, scripted tools, fake clock, malicious cases
   replay/               # replay policy decisions и diff
@@ -140,7 +145,7 @@ gobellim/
 
 `flow`, `detect`, `httpapproval`, `otel`, `model/*` и `store/*` не должны создавать неявные зависимости core от своих внешних библиотек. В первом прототипе допустимо держать часть файлов в одном Go-пакете; границы на диаграмме — прежде всего границы ответственности.
 
-Реализованы корневой пакет, `flow/`, `store/sql/`, `testkit/`, `testkit/contract/`, `eval/`, `tools/newplugin/`, `examples/app/` и отдельные модули `plugins/audit/langfuse/`, `plugins/model/gigachat/`, `plugins/model/replay/`. `detect/`, `httpapproval/` и `otel/` — P2 и в текущем дереве отсутствуют. Запись и воспроизведение ответов модели с сравнением Gate-решений реализованы в `plugins/model/replay/`.
+Реализованы корневой пакет, `flow/`, `store/sql/`, `testkit/`, `testkit/contract/`, `eval/`, `tools/newplugin/`, `examples/app/` и отдельные модули `plugins/audit/langfuse/`, `plugins/audit/otel/`, `plugins/model/gigachat/`, `plugins/model/openai/`, `plugins/model/anthropic/`, `plugins/model/replay/`. `detect/` и `httpapproval/` — P2/P6 и в текущем дереве отсутствуют. Запись и воспроизведение ответов модели с сравнением Gate-решений реализованы в `plugins/model/replay/`; потоковые обновления — по ADR `docs/adr/0001-streaming.md`.
 
 ### Поток запроса
 
@@ -724,9 +729,9 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 | P1        | Линейный workflow, approval card, suspension + состояние на стороне приложения, expiry/version check, policy re-check        | Resume отвергает подменённую/просроченную карточку и чужой tenant; approval не выполняет операцию при отозванном permission. |
 | P1        | SQL `Store` L1 поверх `database/sql`                                                                                         | Параллельный Resume использует атомарный claim; replay на другой реплике отклоняется.                                        |
 | P2        | Sealed continuation, replay/diff, policy migrations, quorum, compensation                                                    | Regression suite показывает decision diff и тестирует отказ при policy drift.                                                |
-| P2        | Model/HTTP adapters, OTel                                                                                                    | Подключаются отдельно и не попадают в обязательные зависимости core.                                                         |
+| P2        | Model/HTTP adapters, OTel, streaming                                                                                         | Подключаются отдельно и не попадают в обязательные зависимости core.                                                         |
 
-P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat` (model adapter), `plugins/audit/langfuse` (audit sink), `plugins/model/replay` (record/replay и сравнение Gate-решений), `eval/` (детерминированные скореры и сравнение прогонов) и `examples/app/` (HTTP-пример с approval flow). P2 (sealed continuation, policy migrations, quorum, compensation, `detect`, `httpapproval`, `otel`, `Edit` аргументов) — нет.
+P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat`, `plugins/model/openai`, `plugins/model/anthropic` (model adapters), `plugins/audit/langfuse`, `plugins/audit/otel` (audit sinks), `plugins/model/replay` (record/replay и сравнение Gate-решений), `eval/` (детерминированные скореры, live-сэмплер и сравнение прогонов), `examples/app/` (HTTP-пример с approval flow) и поток обновлений `Task` (`StreamingModel`, ADR 0001). P2 (sealed continuation, policy migrations, quorum, compensation, `detect`, `httpapproval`, `Edit` аргументов) — нет.
 
 ### Демо
 

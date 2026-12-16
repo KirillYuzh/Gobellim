@@ -226,6 +226,32 @@ flow использует process-local `MemStore`: повторный resume в
 Claim ставится до внешнего эффекта: падение в этом окне теряет одобрение, а не
 рискует двойным исполнением; восстановление — сверка с провайдером.
 
+## Поток и повторы
+
+`gobellim.StreamingModel` — необязательное расширение `Model`:
+`Stream(ctx, req) iter.Seq2[gobellim.StreamUpdate, error]`. `Task.RunStream`
+принимает callback и отдаёт текст, границы tool call и usage; для модели без
+streaming та же последовательность синтезируется из ответа `Chat`. Частичный
+tool call не собирается и не исполняется: нужен `StreamToolCallStart` и
+`StreamToolCallEnd` до `StreamDone`, а собранные вызовы идут через обычный
+Gate. `MaxOutputBytes` проверяется во время накопления потока; ошибка,
+обрыв или превышение бюджета валит запуск без вызова handler'а. Решение —
+[`docs/adr/0001-streaming.md`](adr/0001-streaming.md).
+
+```go
+res, err := task.RunStream(ctx, p, in, func(u gobellim.StreamUpdate) error {
+	if u.Kind == gobellim.StreamTextDelta {
+		write(u.Text)
+	}
+	return nil
+})
+```
+
+`TaskConfig.InvalidJSONRetries` задаёт политику повтора невалидного JSON на
+задаче, а не в адаптере: `nil` — один повтор по умолчанию, `0` — отключить,
+отрицательное значение — `ErrInvalidConfig`; повторы видны в audit как
+`model.retried`.
+
 ## Выход
 
 `res.Label` — худшая целостность и худшая чувствительность всего, что видел
@@ -267,6 +293,22 @@ engine, _ := gobellim.New(..., gobellim.WithAudit(sink))
 Sink отправляет батчами trace / generation / span и **не** отправляет prompt
 text, сырые аргументы или секреты — только labels, digest, decision, latency и
 токены. Для локального просмотра: `langfuse.Config{DryRun: true, Writer: os.Stdout}`.
+
+`plugins/audit/otel` отдаёт те же события как spans и метрики через
+OpenTelemetry SDK; `Emit` не блокирует запрос, а недоступность экспортёра не
+превращается в потерю запуска.
+
+## Модели и live-eval
+
+Отдельные модули адаптеров: `plugins/model/gigachat`, `plugins/model/openai`
+(OpenAI-compatible, свой BaseURL) и `plugins/model/anthropic`; все три
+реализуют `StreamingModel` и не повторяют запросы внутри адаптера.
+
+`eval.NewLive(eval.Sampler{Every: N, Salt: "..."}, sink)` детерминированно
+отбирает запуски по `RunID`, строит безопасный `eval.Record` из audit-событий
+(только metadata, digest, labels и счётчики) и отправляет его только по явному
+вызову приложения `MaybeEmit`; production audit и Gate не меняются. LLM-judge
+подключается отдельным модулем только по явному согласию приложения.
 
 ## Ограничения
 

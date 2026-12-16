@@ -213,6 +213,29 @@ audit-следа тоже. В тесте, где audit не проверяетс
 `go test` компилирует и запускает. Переименование, ломающее quickstart, ломает
 сборку, а не читателя.
 
+## Поток и повторы
+
+Если модель реализует необязательный `gobellim.StreamingModel`, вызывайте
+`Task.RunStream`, чтобы получать дельты текста, границы tool call и usage по
+мере поступления. Модель без streaming проигрывается той же
+последовательностью обновлений. Частичный tool call никогда не собирается и не
+исполняется; завершённые вызовы по-прежнему проходят через Gate, а
+`MaxOutputBytes` обрывает поток до выхода за бюджет.
+
+```go
+res, err := task.RunStream(ctx, p, in, func(u gobellim.StreamUpdate) error {
+	if u.Kind == gobellim.StreamTextDelta {
+		write(u.Text)
+	}
+	return nil
+})
+```
+
+Повтор невалидного JSON задаётся на задаче, а не в адаптере:
+`TaskConfig.InvalidJSONRetries` — nil для одного повтора по умолчанию, 0 для
+отключения или положительное число в пределах `MaxModelCalls`. Повторы пишут
+`model.retried`.
+
 ## Gate
 
 Каждый модельный вызов получает одно решение: tenant binding, grounding,
@@ -401,8 +424,15 @@ engine, err := gobellim.New(
 )
 ```
 
-`plugins/model/gigachat` — адаптер модели: freemium OAuth и маппинг
-`functions`/`function_call`. Запускаемые сценарии — в
+`plugins/audit/otel` экспортирует те же события как spans и метрики через
+OpenTelemetry SDK; prompt, аргументы и секреты в атрибуты не попадают.
+`eval.NewLive` отправляет явно отобранный `Record` только с digest в sink,
+которым владеет приложение; production audit не меняется.
+
+Адаптеры моделей: `plugins/model/gigachat` (freemium OAuth и маппинг
+`functions`/`function_call`), `plugins/model/openai` (OpenAI-compatible chat
+completions) и `plugins/model/anthropic` (Anthropic Messages). Все три
+реализуют `StreamingModel`. Запускаемые сценарии — в
 [`examples/notebooks`](./examples/notebooks/README.md).
 
 ## Гарантии и non-goals
@@ -453,8 +483,12 @@ cd site && npm install && npm run dev
 - [`docs/README.md`](./docs/README.md) — how-to.
 - [`examples/notebooks`](./examples/notebooks/README.md) — запускаемые сценарии,
   моки и реальный GigaChat free tier.
-- [`plugins/audit/langfuse`](./plugins/audit/langfuse) — audit sink.
-- [`plugins/model/gigachat`](./plugins/model/gigachat) — model adapter.
+- [`plugins/audit/langfuse`](./plugins/audit/langfuse) — Langfuse audit sink.
+- [`plugins/audit/otel`](./plugins/audit/otel) — OpenTelemetry audit sink.
+- [`plugins/model/gigachat`](./plugins/model/gigachat) — GigaChat model adapter.
+- [`plugins/model/openai`](./plugins/model/openai) — OpenAI-compatible model adapter.
+- [`plugins/model/anthropic`](./plugins/model/anthropic) — Anthropic model adapter.
+- [`docs/adr/0001-streaming.md`](./docs/adr/0001-streaming.md) — решение по streaming.
 
 ## Участие
 
