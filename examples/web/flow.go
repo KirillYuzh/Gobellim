@@ -47,7 +47,7 @@ func runRefundFlow(ctx context.Context, s *runSession, env *envConfig, req runRe
 		}
 		if res.Pending == nil {
 			if res.Status == gobellim.TaskCompleted {
-				return fmt.Errorf("модель не предложила возврат (reply=%q)", res.Output.Reply)
+				return errors.New("модель не предложила возврат")
 			}
 			return fmt.Errorf("ожидали PendingAction, статус %s", taskStatusString(res.Status))
 		}
@@ -67,7 +67,7 @@ func runRefundFlow(ctx context.Context, s *runSession, env *envConfig, req runRe
 		},
 	}).Step("notify", func(_ context.Context, _ gobellim.Principal, st *refundCase) error {
 		st.Notified = true
-		s.Step("flow", "step notify", fmt.Sprintf("клиенту сообщено · refund_id=%s", st.RefundID))
+		s.Step("flow", "step notify", "клиенту сообщено")
 		return nil
 	})
 	if err := wf.Err(); err != nil {
@@ -80,7 +80,7 @@ func runRefundFlow(ctx context.Context, s *runSession, env *envConfig, req runRe
 	}
 	s.Step("flow", "Run → "+res.Status.String(), "run_id="+res.RunID)
 	if res.Status != flow.Suspended || res.Suspension == nil {
-		s.Step("warn", "ожидали Suspended", "state="+formatJSON(res.State))
+		s.Step("warn", "ожидали Suspended", "status="+res.Status.String())
 		return nil
 	}
 
@@ -97,14 +97,14 @@ func runRefundFlow(ctx context.Context, s *runSession, env *envConfig, req runRe
 		return fmt.Errorf("flow.Resume: %w", err)
 	}
 	s.Step("flow", "Resume → "+out.Status.String(),
-		fmt.Sprintf("executed=%v · notified=%v · refund_id=%s", out.State.Executed, out.State.Notified, out.State.RefundID))
+		fmt.Sprintf("executed=%v · notified=%v", out.State.Executed, out.State.Notified))
 
 	_, replayErr := wf.Resume(ctx, approverPrincipal, *res.Suspension, res.State, flow.VerdictApprove)
 	switch {
 	case errors.Is(replayErr, flow.ErrReplay):
 		s.Step("ok", "повторный Resume", "ErrReplay — nonce уже занят, действие не выполнится дважды")
 	case replayErr != nil:
-		s.Step("ok", "повторный Resume", "отклонён: "+replayErr.Error())
+		s.Step("ok", "повторный Resume", "отклонён")
 	default:
 		s.Step("warn", "повторный Resume", "неожиданно прошёл повторно")
 	}

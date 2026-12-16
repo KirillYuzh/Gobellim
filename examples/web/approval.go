@@ -89,7 +89,7 @@ func runRefundApproval(ctx context.Context, s *runSession, env *envConfig, req r
 	}
 	s.Step("approval", "решение", "одобрено · approver=manager")
 
-	out, rec, err := task.ExecuteApproved(ctx, requesterPrincipal, approverPrincipal, res.Pending)
+	_, rec, err := task.ExecuteApproved(ctx, requesterPrincipal, approverPrincipal, res.Pending)
 	if err != nil {
 		return fmt.Errorf("ExecuteApproved: %w", err)
 	}
@@ -99,8 +99,8 @@ func runRefundApproval(ctx context.Context, s *runSession, env *envConfig, req r
 	if errors.Is(replayErr, gobellim.ErrApprovalReplay) {
 		s.Step("ok", "повторный ExecuteApproved", "ErrApprovalReplay — nonce одноразовый, handler не вызван")
 	} else {
-		s.Step("warn", "повторный ExecuteApproved", fmt.Sprintf("ожидали ErrApprovalReplay, получили: %v", replayErr))
+		s.Step("warn", "повторный ExecuteApproved", "повторный вызов не отклонён")
 	}
-	s.Step("info", "результат", "orders.refund вернул "+formatJSON(out))
+	s.Step("info", "результат", "orders.refund · completed")
 	return nil
 }

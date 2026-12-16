@@ -18,7 +18,7 @@ func main() {
 }
 
 func run() error {
-	addr := flag.String("addr", ":8787", "HTTP listen address")
+	addr := flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
 	mock := flag.Bool("mock", false, "use the deterministic offline mock model")
 	envPath := flag.String("env", "", "path to env file (default: examples/.env, ../.env, .env)")
 	insecureTLS := flag.Bool("insecure-tls", false, "skip GigaChat TLS verification (explicit opt-in)")
@@ -49,6 +49,7 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	mode := "gigachat"
 	if *mock {

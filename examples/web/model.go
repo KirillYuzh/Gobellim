@@ -174,8 +174,11 @@ func extractTaskInput(messages []gobellim.Message) map[string]any {
 			continue
 		}
 		start := strings.Index(m.Content, "<task_input>")
-		end := strings.Index(m.Content, "</task_input>")
-		if start < 0 || end < 0 || end <= start {
+		if start < 0 {
+			continue
+		}
+		end := strings.LastIndex(m.Content, "</task_input>")
+		if end < start+len("<task_input>") {
 			continue
 		}
 		raw := strings.TrimSpace(m.Content[start+len("<task_input>") : end])

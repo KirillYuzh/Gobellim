@@ -1,11 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
+	"errors"
 	"strings"
+	"sync"
 
 	gobellim "github.com/KirillYuzh/Gobellim"
 )
@@ -36,42 +35,163 @@ func scenarios() map[string]scenarioFunc {
 	}
 }
 
-// runSession emits trace events and waits for an approval decision.
+const maxSessionEvents = 256
+
+var (
+	errNoPendingApproval = errors.New("no pending approval")
+	errAlreadyDecided    = errors.New("approval already decided")
+)
+
+type pendingApproval struct {
+	decision string
+	decided  bool
+	consumed bool
+	done     chan struct{}
+}
+
+// runSession emits trace events through a bounded background writer and holds
+// the single server-side approval state for the session.
 type runSession struct {
 	id         string
 	writeEvent func(traceEvent) error
-	approvals  chan string
+
+	initOnce   sync.Once
+	events     chan traceEvent
+	writerDone chan struct{}
+	closeMu    sync.RWMutex
+	closed     bool
+
+	approvalMu      sync.Mutex
+	pendingApproval *pendingApproval
+}
+
+func newRunSession(id string, writeEvent func(traceEvent) error) *runSession {
+	return &runSession{id: id, writeEvent: writeEvent}
+}
+
+func (s *runSession) ensureWriter() {
+	s.initOnce.Do(func() {
+		s.events = make(chan traceEvent, maxSessionEvents)
+		s.writerDone = make(chan struct{})
+		go s.drain()
+	})
+}
+
+func (s *runSession) drain() {
+	defer close(s.writerDone)
+	for ev := range s.events {
+		if s.writeEvent == nil {
+			continue
+		}
+		if err := s.writeEvent(ev); err != nil {
+			return
+		}
+	}
+}
+
+func (s *runSession) emit(ev traceEvent) {
+	if s == nil {
+		return
+	}
+	s.ensureWriter()
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return
+	}
+	select {
+	case s.events <- ev:
+	default:
+	}
+}
+
+func (s *runSession) close() {
+	if s == nil {
+		return
+	}
+	s.ensureWriter()
+	s.closeMu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
+	s.closeMu.Unlock()
+	<-s.writerDone
 }
 
 func (s *runSession) Step(kind, title, body string) {
-	_ = s.writeEvent(traceEvent{Kind: kind, Title: title, Body: body})
+	s.emit(traceEvent{Kind: kind, Title: title, Body: body})
 }
 
 func (s *runSession) streamDelta(text string) {
 	if text == "" {
 		return
 	}
-	_ = s.writeEvent(traceEvent{Kind: "delta", Text: text})
+	s.emit(traceEvent{Kind: "delta", Text: text})
 }
 
 func (s *runSession) Answer(text string) {
-	_ = s.writeEvent(traceEvent{Kind: "answer", Text: text})
+	s.emit(traceEvent{Kind: "answer", Text: text})
 }
 
 func (s *runSession) AskApproval(ctx context.Context, card gobellim.ApprovalCard) (bool, error) {
-	if err := s.writeEvent(traceEvent{Kind: "approval", Title: card.Tool, Session: s.id, Card: &card}); err != nil {
-		return false, err
+	p := &pendingApproval{done: make(chan struct{})}
+	s.approvalMu.Lock()
+	if s.pendingApproval != nil {
+		s.approvalMu.Unlock()
+		return false, errAlreadyDecided
 	}
+	s.pendingApproval = p
+	s.approvalMu.Unlock()
+	clear := func() {
+		s.approvalMu.Lock()
+		if s.pendingApproval == p {
+			s.pendingApproval = nil
+		}
+		s.approvalMu.Unlock()
+	}
+
+	s.emit(traceEvent{Kind: "approval", Title: card.Tool, Session: s.id, Card: &card})
 	select {
-	case decision := <-s.approvals:
+	case <-p.done:
+		s.approvalMu.Lock()
+		p.consumed = true
+		if s.pendingApproval == p {
+			s.pendingApproval = nil
+		}
+		decision := p.decision
+		s.approvalMu.Unlock()
 		return decision == "approve", nil
 	case <-ctx.Done():
+		clear()
 		return false, ctx.Err()
 	}
 }
 
-// sessionSink turns audit events into compact trace lines. It follows the Sink
-// contract: no I/O and no blocking on the caller's goroutine.
+func (s *runSession) decide(decision string) error {
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+	p := s.pendingApproval
+	if p == nil {
+		return errNoPendingApproval
+	}
+	if p.decided || p.consumed {
+		return errAlreadyDecided
+	}
+	p.decision = decision
+	p.decided = true
+	close(p.done)
+	return nil
+}
+
+func (s *runSession) clearPendingApproval() {
+	s.approvalMu.Lock()
+	s.pendingApproval = nil
+	s.approvalMu.Unlock()
+}
+
+// sessionSink turns audit events into compact trace lines. Emit only enqueues
+// into the bounded session queue, so it never blocks on I/O.
 type sessionSink struct{ s *runSession }
 
 func (sink sessionSink) Emit(_ context.Context, e gobellim.Event) {
@@ -95,7 +215,7 @@ func (sink sessionSink) Emit(_ context.Context, e gobellim.Event) {
 	case gobellim.EventWorkflowResumed:
 		s.Step("flow", "workflow resumed", joinNonEmpty(" · ", e.Flow, e.Step))
 	case gobellim.EventWorkflowFailed:
-		s.Step("warn", "workflow failed", joinNonEmpty(" · ", e.Flow, e.Step, e.Error))
+		s.Step("warn", "workflow failed", joinNonEmpty(" · ", e.Flow, e.Step))
 	case gobellim.EventWorkflowExpired:
 		s.Step("warn", "workflow expired", joinNonEmpty(" · ", e.Flow, e.Step))
 	}
@@ -169,13 +289,8 @@ func joinNonEmpty(sep string, parts ...string) string {
 	return strings.Join(out, sep)
 }
 
-type streamCall struct {
-	name string
-	args *strings.Builder
-}
-
-// runTask streams the task and reports each completed tool call. The Gate
-// decision and tool result arrive separately through the audit sink and tools.
+// runTask streams the task and reports each completed tool call by name only:
+// argument deltas and raw results can contain sensitive data and never go to SSE.
 func runTask[In, Out any](
 	ctx context.Context,
 	task *gobellim.Task[In, Out],
@@ -183,51 +298,23 @@ func runTask[In, Out any](
 	in In,
 	s *runSession,
 ) (gobellim.TaskResult[Out], error) {
-	calls := make(map[int]*streamCall)
+	calls := make(map[int]string)
 	return task.RunStream(ctx, p, in, func(u gobellim.StreamUpdate) error {
 		switch u.Kind {
 		case gobellim.StreamToolCallStart:
-			calls[u.ToolCallIndex] = &streamCall{name: u.ToolName, args: &strings.Builder{}}
+			calls[u.ToolCallIndex] = u.ToolName
 		case gobellim.StreamToolCallArgs:
-			if c := calls[u.ToolCallIndex]; c != nil {
-				c.args.WriteString(u.ArgsDelta)
-			}
+			// Deliberately ignored: model tool arguments can contain secrets.
 		case gobellim.StreamToolCallEnd:
-			c := calls[u.ToolCallIndex]
-			name, argText := u.ToolName, ""
-			if c != nil {
-				if name == "" {
-					name = c.name
-				}
-				argText = c.args.String()
+			name := u.ToolName
+			if name == "" {
+				name = calls[u.ToolCallIndex]
 			}
-			s.Step("model", "tool call · "+name, compactJSONText(argText))
 			delete(calls, u.ToolCallIndex)
+			s.Step("model", "tool call · "+name, "args hidden")
 		}
 		return nil
 	})
-}
-
-func formatJSON(v any) string {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return fmt.Sprint(v)
-	}
-	return strings.TrimSpace(buf.String())
-}
-
-func compactJSONText(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, []byte(raw)); err != nil {
-		return raw
-	}
-	return buf.String()
 }
 
 func shortDigest(digest string) string {

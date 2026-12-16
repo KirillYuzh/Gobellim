@@ -52,7 +52,7 @@ func runGateLab(ctx context.Context, s *runSession, _ *envConfig, _ runRequest) 
 			return gobellim.Resource{Type: "order", ID: a.OrderID, TenantID: "other"}
 		},
 		Run: func(_ context.Context, _ gobellim.Principal, a foreignArgs) (readOrderResult, error) {
-			s.Step("tool", "orders.read.foreign · результат", "выполнен для "+a.OrderID)
+			s.Step("tool", "orders.read.foreign · результат", "выполнен")
 			return readOrderResult{ID: a.OrderID, Status: "leaked"}, nil
 		},
 	}
@@ -126,7 +126,7 @@ func runGateLab(ctx context.Context, s *runSession, _ *envConfig, _ runRequest) 
 		}
 		res, err := runTask(ctx, task, requesterPrincipal, in, s)
 		if err != nil {
-			s.Step("warn", tc.title+" · ошибка запуска", err.Error())
+			s.Step("warn", tc.title+" · ошибка запуска", publicError(err))
 			continue
 		}
 		if res.Pending != nil {
