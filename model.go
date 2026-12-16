@@ -3,6 +3,7 @@ package gobellim
 import (
 	"context"
 	"encoding/json"
+	"iter"
 )
 
 // Role identifies the author of a Message.
@@ -84,4 +85,11 @@ type Response struct {
 // Model is the chat port. The application supplies its own adapter.
 type Model interface {
 	Chat(ctx context.Context, req Request) (Response, error)
+}
+
+// StreamingModel is an optional extension of Model. A Task uses it only from
+// RunStream; Run keeps calling Chat. Stream yields updates in order and carries
+// a failure as the second value of the sequence.
+type StreamingModel interface {
+	Stream(ctx context.Context, req Request) iter.Seq2[StreamUpdate, error]
 }

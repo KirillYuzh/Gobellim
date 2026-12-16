@@ -104,13 +104,23 @@ func (m *Model) Chat(ctx context.Context, req gobellim.Request) (gobellim.Respon
 	if err != nil {
 		return gobellim.Response{}, err
 	}
-	token, err := m.accessToken(ctx)
+	resp, err := m.openChat(ctx, body, "application/json")
 	if err != nil {
 		return gobellim.Response{}, err
 	}
-	resp, err := m.chatWithRetry(ctx, token, body)
+	return m.decode(resp)
+}
+
+// openChat authenticates, retries transient failures and re-authenticates once
+// on 401. The caller owns the returned body.
+func (m *Model) openChat(ctx context.Context, body []byte, accept string) (*http.Response, error) {
+	token, err := m.accessToken(ctx)
 	if err != nil {
-		return gobellim.Response{}, err
+		return nil, err
+	}
+	resp, err := m.chatWithRetry(ctx, token, body, accept)
+	if err != nil {
+		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
@@ -118,25 +128,25 @@ func (m *Model) Chat(ctx context.Context, req gobellim.Request) (gobellim.Respon
 		m.invalidate()
 		token, err = m.accessToken(ctx)
 		if err != nil {
-			return gobellim.Response{}, err
+			return nil, err
 		}
-		resp, err = m.chatWithRetry(ctx, token, body)
+		resp, err = m.chatWithRetry(ctx, token, body, accept)
 		if err != nil {
-			return gobellim.Response{}, err
+			return nil, err
 		}
 	}
-	return m.decode(resp)
+	return resp, nil
 }
 
 // chatWithRetry retries the rate limit and transient server errors the same
 // way the provider documents: a few attempts with an exponential delay. The
 // last response is returned even if it is still an error, so decode can report
 // it.
-func (m *Model) chatWithRetry(ctx context.Context, token string, body []byte) (*http.Response, error) {
+func (m *Model) chatWithRetry(ctx context.Context, token string, body []byte, accept string) (*http.Response, error) {
 	const maxAttempts = 3
 	delay := 500 * time.Millisecond
 	for attempt := 0; ; attempt++ {
-		resp, err := m.doChat(ctx, token, body)
+		resp, err := m.doChat(ctx, token, body, accept)
 		if err != nil {
 			return nil, err
 		}
@@ -154,14 +164,14 @@ func (m *Model) chatWithRetry(ctx context.Context, token string, body []byte) (*
 	}
 }
 
-func (m *Model) doChat(ctx context.Context, token string, body []byte) (*http.Response, error) {
+func (m *Model) doChat(ctx context.Context, token string, body []byte, accept string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.cfg.BaseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("gigachat: build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("gigachat: chat: %w", err)
@@ -178,7 +188,7 @@ func (m *Model) decode(resp *http.Response) (gobellim.Response, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// The body may echo the prompt; the status is enough to classify the
 		// failure, and the core runtime already keeps provider text out of audit.
-		return gobellim.Response{}, fmt.Errorf("gigachat: chat returned %s", resp.Status)
+		return gobellim.Response{}, fmt.Errorf("gigachat: chat returned HTTP %d", resp.StatusCode)
 	}
 	var cr chatResponse
 	if err := json.Unmarshal(data, &cr); err != nil {
@@ -238,7 +248,7 @@ func (m *Model) accessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("gigachat: read oauth response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("gigachat: oauth returned %s", resp.Status)
+		return "", fmt.Errorf("gigachat: oauth returned HTTP %d", resp.StatusCode)
 	}
 	var tr tokenResponse
 	if err := json.Unmarshal(data, &tr); err != nil {
@@ -282,6 +292,14 @@ func (m *Model) basicAuth() string {
 }
 
 func (m *Model) encode(req gobellim.Request) ([]byte, error) {
+	return m.encodeRequest(req, false)
+}
+
+func (m *Model) encodeStream(req gobellim.Request) ([]byte, error) {
+	return m.encodeRequest(req, true)
+}
+
+func (m *Model) encodeRequest(req gobellim.Request, stream bool) ([]byte, error) {
 	schema := ""
 	if len(req.JSONSchema) > 0 {
 		// Be explicit: GigaChat otherwise sometimes echoes the schema wrapper
@@ -317,6 +335,7 @@ func (m *Model) encode(req gobellim.Request) ([]byte, error) {
 		Model:     m.cfg.Model,
 		Messages:  messages,
 		MaxTokens: req.MaxTokens,
+		Stream:    stream,
 	}
 	for _, tool := range req.Tools {
 		out.Functions = append(out.Functions, function{
@@ -363,6 +382,7 @@ type chatRequest struct {
 	Functions    []function    `json:"functions,omitempty"`
 	FunctionCall any           `json:"function_call,omitempty"`
 	MaxTokens    int           `json:"max_tokens,omitempty"`
+	Stream       bool          `json:"stream,omitempty"`
 }
 
 type chatMessage struct {
