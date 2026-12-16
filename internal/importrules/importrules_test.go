@@ -97,6 +97,8 @@ func classify(root, relDir string) pkgClass {
 		return pkgClass{kind: "optional", family: "eval"}
 	case rel == "knowledge" || strings.HasPrefix(rel, "knowledge/"):
 		return pkgClass{kind: "optional", family: "knowledge"}
+	case rel == "memory" || strings.HasPrefix(rel, "memory/"):
+		return pkgClass{kind: "optional", family: "memory"}
 	case rel == "plugins" || strings.HasPrefix(rel, "plugins/"):
 		return pkgClass{kind: "optional", family: pluginFamily(root, rel)}
 	}
@@ -118,6 +120,7 @@ func TestRootDoesNotImportOptionalPackages(t *testing.T) {
 		module + "/examples",
 		module + "/eval",
 		module + "/knowledge",
+		module + "/memory",
 	}
 
 	entries, err := os.ReadDir(root)
@@ -142,7 +145,7 @@ func TestRootDoesNotImportOptionalPackages(t *testing.T) {
 // flow. They must not import each other or test helpers.
 func TestOptionalRuntimePackagesDoNotImportEachOther(t *testing.T) {
 	root := filepath.Join("..", "..")
-	for _, subtree := range []string{"flow", "store/sql", "plugins", "eval", "knowledge"} {
+	for _, subtree := range []string{"flow", "store/sql", "plugins", "eval", "knowledge", "memory"} {
 		dir := filepath.Join(root, filepath.FromSlash(subtree))
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			continue
