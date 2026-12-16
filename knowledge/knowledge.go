@@ -74,6 +74,9 @@ type Hit struct {
 	Sensitivity Sensitivity
 	Score       float64
 	Metadata    map[string]string
+	// ParentID optionally names a parent chunk. Recipes leave a hit without
+	// it untouched; ParentChild replaces a child with its fetched parent.
+	ParentID string
 }
 
 // Retriever returns candidate hits for a query.

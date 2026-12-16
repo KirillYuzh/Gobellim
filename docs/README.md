@@ -15,6 +15,7 @@
 | Потоковый ответ и tool calls               | [Поток](#поток)                                                                 |
 | Метка ответа и запрет по Egress            | [Выход и Egress](#выход-и-egress)                                               |
 | Поиск по базе знаний, цитаты, pgvector     | [`knowledge.md`](knowledge.md)                                                  |
+| Продвинутые RAG-рецепты                    | [`knowledge.md`](knowledge.md#продвинутые-рецепты)                              |
 | История, рабочая и долгая память           | [`memory.md`](memory.md)                                                        |
 | Audit, Langfuse, OpenTelemetry             | [Observability](#observability)                                                 |
 | Адаптеры моделей                           | [Модели](#модели)                                                               |

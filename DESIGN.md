@@ -135,6 +135,8 @@ gobellim/
   eval/                 # deterministic development/CI scorers, live sampler and diffs
   docs/adr/             # принятые архитектурные решения
   detect/               # необязательные сигнальные детекторы
+  knowledge/            # RAG-retrieval, рецепты Rewrite/HyDE/Decompose/ParentChild
+  memory/               # история, рабочая и долгая память
   testkit/              # FakeModel, scripted tools, fake clock, malicious cases
   replay/               # replay policy decisions и diff
   model/httpjson/       # отдельный модуль/пакет адаптера модели на net/http
