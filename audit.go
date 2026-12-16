@@ -61,6 +61,7 @@ type Event struct {
 	Tool             string
 	Operation        Operation
 	Decision         DecisionKind
+	Action           string
 	RuleIDs          []string
 	PolicyVersion    string
 	ArgsDigest       string
@@ -117,8 +118,11 @@ func (s SlogSink) Emit(ctx context.Context, e Event) {
 	if e.Operation != OperationUnknown {
 		add("operation", e.Operation.String())
 	}
+	add("action", e.Action)
 	if len(e.RuleIDs) > 0 || e.Decision != Deny {
-		add("decision", e.Decision.String())
+		if e.Action != "mask" || e.Decision != Deny {
+			add("decision", e.Decision.String())
+		}
 	}
 	if len(e.RuleIDs) > 0 {
 		attrs = append(attrs, slog.Any("rules", e.RuleIDs))

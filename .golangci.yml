@@ -35,6 +35,7 @@ linters:
             - "!**/store/**"
             - "!**/knowledge/**"
             - "!**/memory/**"
+            - "!**/detect/**"
             - "!**/httpapproval/**"
             - "!**/testkit/**"
             - "!**/internal/**"
@@ -55,6 +56,8 @@ linters:
               desc: knowledge is optional; core must not import it
             - pkg: github.com/KirillYuzh/Gobellim/memory
               desc: memory is optional; core must not import it
+            - pkg: github.com/KirillYuzh/Gobellim/detect
+              desc: detect is optional; core must not import it
             - pkg: github.com/KirillYuzh/Gobellim/httpapproval
               desc: httpapproval is optional; core must not import it
             - pkg: github.com/KirillYuzh/Gobellim/plugins

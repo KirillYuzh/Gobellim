@@ -139,11 +139,12 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
   pointers and embedded structs without an explicit `json` name are rejected at
   `NewTask`.
 - `DESIGN.md` lists remaining P2 work (sealed continuation, policy migrations,
-  quorum, compensation, `detect`, HTTP approval handlers, editing approved
-  arguments) that is not implemented. Do not claim it exists. Implemented P2
-  pieces are record/replay and decision diff in `plugins/model/replay/`, the
-  streaming port in `stream.go`, the live-eval sampler in `eval/live.go`,
-  OpenAI/Anthropic model adapters and the OTel audit sink.
+  quorum, compensation, editing approved arguments) that is not implemented. Do
+  not claim it exists. Implemented P2 pieces are record/replay and decision diff
+  in `plugins/model/replay/`, the streaming port in `stream.go`, the live-eval
+  sampler in `eval/live.go`, OpenAI/Anthropic model adapters, the OTel audit
+  sink, `detect/` guardrails, `httpapproval/` handlers, MCP in
+  `plugins/mcp/client/` and the advanced recipes in `knowledge/recipes.go`.
 
 ## Layout
 
@@ -153,6 +154,7 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 | `flow/`                    | sequential workflow, approval card, `Suspension` the application stores, `Store` interface, `MemStore` |
 | `knowledge/`               | RAG retrieval pipeline, hybrid RRF, search tool and advanced recipes                                   |
 | `memory/`                  | scoped history, working and semantic memory plus recall tool                                           |
+| `detect/`                  | deterministic PII/secret rules, masking/restore, detectors, processor and model wrapper                |
 | `httpapproval/`            | `net/http` approve/reject handlers over a server-side suspension store                                 |
 | `store/sql/`               | `database/sql` claims adapter with `Prune`                                                             |
 | `stream.go`                | optional `StreamingModel` port, `StreamUpdate` and stream assembly                                     |
