@@ -19,7 +19,13 @@ import {
   TraceTitle,
 } from "juce-ui";
 import type { ChatMessage, IconName } from "juce-ui";
-import { runScenario, sendDecision, type ApprovalCard, type TraceEvent } from "./api";
+import {
+  ApiError,
+  runScenario,
+  sendDecision,
+  type ApprovalCard,
+  type TraceEvent,
+} from "./api";
 import type { ScenarioMeta } from "./scenarios";
 
 type Step = { kind: string; title: string; body?: string };
@@ -28,6 +34,9 @@ type ApprovalState = {
   session: string;
   card: ApprovalCard;
   decision: "pending" | "approve" | "reject";
+  submitting: boolean;
+  closed?: boolean;
+  error?: string;
 };
 
 type UiMessage = {
@@ -43,7 +52,15 @@ type UiMessage = {
 };
 
 function blankMessage(id: string, role: UiMessage["role"]): UiMessage {
-  return { id, role, text: "", reasoning: "", steps: [], errors: [], streaming: role === "assistant" };
+  return {
+    id,
+    role,
+    text: "",
+    reasoning: "",
+    steps: [],
+    errors: [],
+    streaming: role === "assistant",
+  };
 }
 
 function iconFor(kind: string): IconName {
@@ -137,12 +154,14 @@ function ApprovalView({
   approval: ApprovalState;
   onDecision: (session: string, decision: "approve" | "reject") => void;
 }) {
-  const { card, decision, session } = approval;
+  const { card, decision, session, submitting, closed, error } = approval;
   return (
     <Stack gap="2" className="approval">
       <Stack direction="row" align="center" justify="between" gap="2">
         <Text weight="medium">{card.tool}</Text>
-        {decision !== "pending" ? (
+        {closed ? (
+          <Badge tone="neutral">already decided</Badge>
+        ) : decision !== "pending" ? (
           <Badge tone={decision === "approve" ? "success" : "neutral"}>
             {decision === "approve" ? "approved" : "rejected"}
           </Badge>
@@ -151,16 +170,28 @@ function ApprovalView({
       {card.args !== undefined ? (
         <pre className="json">{JSON.stringify(card.args, null, 2)}</pre>
       ) : null}
-      {decision === "pending" ? (
+      {decision === "pending" && !closed ? (
         <Stack direction="row" gap="2">
-          <Button size="s" variant="primary" onClick={() => onDecision(session, "approve")}>
+          <Button
+            size="s"
+            variant="primary"
+            disabled={submitting}
+            loading={submitting}
+            onClick={() => onDecision(session, "approve")}
+          >
             Одобрить
           </Button>
-          <Button size="s" variant="ghost" onClick={() => onDecision(session, "reject")}>
+          <Button
+            size="s"
+            variant="ghost"
+            disabled={submitting}
+            onClick={() => onDecision(session, "reject")}
+          >
             Отклонить
           </Button>
         </Stack>
       ) : null}
+      {error ? <Text>{error}</Text> : null}
     </Stack>
   );
 }
@@ -189,7 +220,9 @@ export function ScenarioChat({ meta }: { meta: ScenarioMeta }) {
       ]);
 
       const patch = (fn: (m: UiMessage) => UiMessage) =>
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? fn(m) : m)));
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? fn(m) : m)),
+        );
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -206,7 +239,15 @@ export function ScenarioChat({ meta }: { meta: ScenarioMeta }) {
             if (ev.session && ev.card) {
               const session = ev.session;
               const card = ev.card;
-              patch((m) => ({ ...m, approval: { session, card, decision: "pending" } }));
+              patch((m) => ({
+                ...m,
+                approval: {
+                  session,
+                  card,
+                  decision: "pending",
+                  submitting: false,
+                },
+              }));
             }
             return;
           case "done":
@@ -222,9 +263,15 @@ export function ScenarioChat({ meta }: { meta: ScenarioMeta }) {
           }));
           return;
         }
-        const step: Step = { kind: ev.kind, title: ev.title ?? "", body: ev.body };
+        const step: Step = {
+          kind: ev.kind,
+          title: ev.title ?? "",
+          body: ev.body,
+        };
         patch((m) =>
-          isErrorStep(step) ? { ...m, errors: [...m.errors, step] } : { ...m, steps: [...m.steps, step] },
+          isErrorStep(step)
+            ? { ...m, errors: [...m.errors, step] }
+            : { ...m, steps: [...m.steps, step] },
         );
       };
 
@@ -251,16 +298,46 @@ export function ScenarioChat({ meta }: { meta: ScenarioMeta }) {
   const decide = async (session: string, decision: "approve" | "reject") => {
     setMessages((prev) =>
       prev.map((m) =>
-        m.approval?.session === session ? { ...m, approval: { ...m.approval, decision } } : m,
+        m.approval?.session === session
+          ? {
+              ...m,
+              approval: { ...m.approval, submitting: true, error: undefined },
+            }
+          : m,
       ),
     );
     try {
       await sendDecision(session, decision);
-    } catch (err) {
       setMessages((prev) =>
         prev.map((m) =>
           m.approval?.session === session
-            ? { ...m, error: err instanceof Error ? err.message : String(err) }
+            ? {
+                ...m,
+                approval: {
+                  ...m.approval,
+                  decision,
+                  submitting: false,
+                  error: undefined,
+                },
+              }
+            : m,
+        ),
+      );
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : undefined;
+      const message = err instanceof Error ? err.message : String(err);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.approval?.session === session
+            ? {
+                ...m,
+                approval: {
+                  ...m.approval,
+                  submitting: false,
+                  closed: status === 409 ? true : m.approval.closed,
+                  error: status === 409 ? "already decided" : message,
+                },
+              }
             : m,
         ),
       );
@@ -270,7 +347,11 @@ export function ScenarioChat({ meta }: { meta: ScenarioMeta }) {
   const chatMessages: ChatMessage[] = messages.map((m) => {
     const reasoning =
       m.reasoning ||
-      (m.streaming ? (meta.id === "stream" ? "Поток токенов" : "Ожидание модели") : "");
+      (m.streaming
+        ? meta.id === "stream"
+          ? "Поток токенов"
+          : "Ожидание модели"
+        : "");
     return {
       id: m.id,
       role: m.role,
@@ -279,7 +360,9 @@ export function ScenarioChat({ meta }: { meta: ScenarioMeta }) {
         m.role === "assistant" ? (
           <Stack gap="2">
             <Steps message={m} />
-            {m.approval ? <ApprovalView approval={m.approval} onDecision={decide} /> : null}
+            {m.approval ? (
+              <ApprovalView approval={m.approval} onDecision={decide} />
+            ) : null}
             {m.text ? (
               <Markdown streaming={m.streaming}>{m.text}</Markdown>
             ) : m.streaming && !m.approval ? (

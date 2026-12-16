@@ -8,15 +8,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-const maxRequestBodyBytes = 64 << 10
+const (
+	maxRequestBodyBytes    = 64 << 10
+	maxConcurrentScenarios = 4
+	scenarioTimeout        = 2 * time.Minute
+	sseWriteTimeout        = 10 * time.Second
+)
 
 type app struct {
 	env    *envConfig
@@ -24,6 +35,7 @@ type app struct {
 
 	mu       sync.Mutex
 	sessions map[string]*runSession
+	sem      chan struct{}
 }
 
 func newApp(env *envConfig, webDir string) *app {
@@ -31,6 +43,7 @@ func newApp(env *envConfig, webDir string) *app {
 		env:      env,
 		webDir:   webDir,
 		sessions: make(map[string]*runSession),
+		sem:      make(chan struct{}, maxConcurrentScenarios),
 	}
 }
 
@@ -42,7 +55,126 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/scenarios/{name}", a.handleScenario)
 	mux.HandleFunc("POST /api/sessions/{id}/approval", a.handleApproval)
 	mux.HandleFunc("/", a.handleStatic)
-	return mux
+	return a.guard(mux)
+}
+
+// guard is the single HTTP boundary: baseline headers, local Host only,
+// same-origin Origin when present, JSON content type for JSON POST routes, and
+// GET/HEAD plus path validation for static files.
+func (a *app) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+
+		if !allowedHost(r.Host) {
+			writeError(w, http.StatusForbidden, "host not allowed")
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(origin, r.Host) {
+			writeError(w, http.StatusForbidden, "origin not allowed")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			switch {
+			case r.URL.Path == "/api/healthz":
+				if r.Method != http.MethodGet {
+					w.Header().Set("Allow", "GET")
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+			case scenarioPath(r.URL.Path), approvalPath(r.URL.Path):
+				if r.Method != http.MethodPost {
+					w.Header().Set("Allow", "POST")
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+				if !jsonContentTypeOK(r) {
+					writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+					return
+				}
+			}
+		} else {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			if !staticPathAllowed(r) {
+				writeError(w, http.StatusBadRequest, "invalid path")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func allowedHost(hostport string) bool {
+	if hostport == "" {
+		return false
+	}
+	host := hostport
+	if h, port, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+		if port == "" {
+			return false
+		}
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	} else if strings.HasPrefix(hostport, "[") && strings.HasSuffix(hostport, "]") {
+		host = hostport[1 : len(hostport)-1]
+	}
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+func sameOrigin(origin, requestHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return strings.EqualFold(u.Host, requestHost)
+}
+
+func scenarioPath(p string) bool {
+	return strings.HasPrefix(p, "/api/scenarios/") && len(p) > len("/api/scenarios/")
+}
+
+func approvalPath(p string) bool {
+	return strings.HasPrefix(p, "/api/sessions/") && strings.HasSuffix(p, "/approval")
+}
+
+func jsonContentTypeOK(r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return scenarioPath(r.URL.Path) && (r.Body == nil || r.ContentLength == 0)
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	return err == nil && strings.EqualFold(mediaType, "application/json")
+}
+
+func staticPathAllowed(r *http.Request) bool {
+	if r.URL.RawPath != "" || strings.Contains(r.URL.EscapedPath(), "%") {
+		return false
+	}
+	if strings.Contains(r.URL.Path, "\\") || strings.ContainsRune(r.URL.Path, 0) {
+		return false
+	}
+	for _, seg := range strings.Split(r.URL.Path, "/") {
+		if seg == "" {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *app) handleScenario(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +195,23 @@ func (a *app) handleScenario(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	select {
+	case a.sem <- struct{}{}:
+		defer func() { <-a.sem }()
+	default:
+		writeError(w, http.StatusServiceUnavailable, "server busy")
+		return
+	}
+
+	id, err := newID()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), scenarioTimeout)
+	defer cancel()
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -70,28 +219,20 @@ func (a *app) handleScenario(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	id, err := newID()
-	if err != nil {
-		return
-	}
-	var writeMu sync.Mutex
-	sess := &runSession{
-		id:        id,
-		approvals: make(chan string, 1),
-		writeEvent: func(ev traceEvent) error {
-			data, err := json.Marshal(ev)
-			if err != nil {
-				return err
-			}
-			writeMu.Lock()
-			defer writeMu.Unlock()
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-				return err
-			}
-			flusher.Flush()
-			return nil
-		},
-	}
+	rc := http.NewResponseController(w)
+	sess := newRunSession(id, func(ev traceEvent) error {
+		data, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			cancel()
+			return err
+		}
+		flusher.Flush()
+		return nil
+	})
 	a.mu.Lock()
 	a.sessions[id] = sess
 	a.mu.Unlock()
@@ -99,12 +240,26 @@ func (a *app) handleScenario(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		delete(a.sessions, id)
 		a.mu.Unlock()
+		sess.clearPendingApproval()
+		sess.close()
 	}()
 
-	if err := run(r.Context(), sess, a.env, req); err != nil && !errors.Is(err, context.Canceled) {
-		_ = sess.writeEvent(traceEvent{Kind: "error", Title: "ошибка", Body: err.Error()})
+	if err := run(ctx, sess, a.env, req); err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+		slog.Warn("scenario failed", "scenario", name, "code", publicError(err))
+		sess.emit(traceEvent{Kind: "error", Title: "ошибка", Body: publicError(err)})
 	}
-	_ = sess.writeEvent(traceEvent{Kind: "done"})
+	sess.emit(traceEvent{Kind: "done"})
+}
+
+func publicError(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return "scenario failed"
+	}
 }
 
 type approvalRequest struct {
@@ -129,12 +284,18 @@ func (a *app) handleApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	select {
-	case sess.approvals <- req.Decision:
-		writeJSON(w, http.StatusOK, map[string]string{"decision": req.Decision})
-	default:
-		writeError(w, http.StatusConflict, "already decided")
+	if err := sess.decide(req.Decision); err != nil {
+		switch {
+		case errors.Is(err, errNoPendingApproval):
+			writeError(w, http.StatusConflict, "no pending approval")
+		case errors.Is(err, errAlreadyDecided):
+			writeError(w, http.StatusConflict, "already decided")
+		default:
+			writeError(w, http.StatusConflict, "approval conflict")
+		}
+		return
 	}
+	writeJSON(w, http.StatusOK, map[string]string{"decision": req.Decision})
 }
 
 func (a *app) handleStatic(w http.ResponseWriter, r *http.Request) {
@@ -142,19 +303,62 @@ func (a *app) handleStatic(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !staticPathAllowed(r) {
+		writeError(w, http.StatusBadRequest, "invalid path")
+		return
+	}
 	if a.webDir == "" {
 		http.NotFound(w, r)
 		return
 	}
 	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	file := filepath.Join(a.webDir, filepath.FromSlash(rel))
-	if rel == "" {
-		file = filepath.Join(a.webDir, "index.html")
+	file := ""
+	if rel != "" {
+		resolved, ok := a.resolveStatic(rel)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid path")
+			return
+		}
+		if info, err := os.Stat(resolved); err == nil && !info.IsDir() {
+			file = resolved
+		}
 	}
-	if info, err := os.Stat(file); err != nil || info.IsDir() {
-		file = filepath.Join(a.webDir, "index.html")
+	if file == "" {
+		resolved, ok := a.resolveStatic("index.html")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		file = resolved
 	}
 	http.ServeFile(w, r, file)
+}
+
+func (a *app) resolveStatic(rel string) (string, bool) {
+	base, err := filepath.Abs(a.webDir)
+	if err != nil {
+		return "", false
+	}
+	target := filepath.Clean(filepath.Join(base, filepath.FromSlash(rel)))
+	if target != base && !strings.HasPrefix(target, base+string(os.PathSeparator)) {
+		return "", false
+	}
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		resolvedBase, berr := filepath.EvalSymlinks(base)
+		if berr != nil {
+			return "", false
+		}
+		if resolved != resolvedBase && !strings.HasPrefix(resolved, resolvedBase+string(os.PathSeparator)) {
+			return "", false
+		}
+		target = resolved
+	}
+	return target, true
 }
 
 func newID() (string, error) {

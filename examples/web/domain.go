@@ -249,13 +249,13 @@ func newTaskEngine(mdl gobellim.Model, s *runSession) (*gobellim.Engine, error) 
 	)
 }
 
-func reportToolResult[T any](s *runSession, name string, out T, err error) {
+func reportToolResult[T any](s *runSession, name string, _ T, err error) {
 	if s == nil {
 		return
 	}
 	if err != nil {
-		s.Step("tool", name+" · ошибка", err.Error())
+		s.Step("tool", name+" · ошибка", "failed")
 		return
 	}
-	s.Step("tool", name+" · результат", formatJSON(out))
+	s.Step("tool", name+" · результат", "completed")
 }
