@@ -50,6 +50,14 @@ func redactValue(v reflect.Value, base Label, hs *handleSet, seen *Label) any {
 		}
 		v = v.Elem()
 	}
+	if isContextType(v.Type()) {
+		c, _ := v.Interface().(Context)
+		rendered, l, raised, _ := renderContext(c, contextFallback(base), hs, false)
+		if raised {
+			mergeLabel(seen, l)
+		}
+		return rendered
+	}
 	if v.Type() == timeType || v.Type().Implements(jsonMarshaler) {
 		return v.Interface()
 	}

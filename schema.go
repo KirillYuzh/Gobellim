@@ -272,6 +272,9 @@ func buildStruct(t reflect.Type, depth int) (*structSchema, error) {
 		if sf.Anonymous && !hasExplicitJSONName(sf) {
 			return nil, fmt.Errorf("%w: %s embeds %s; declare an explicit field", ErrUnsupportedType, t, sf.Type)
 		}
+		if isContextType(sf.Type) && sf.Tag.Get("gobellim") != "" {
+			return nil, fmt.Errorf("%w: %s.%s: gobellim tags are not allowed on a Context field", ErrInvalidConfig, t.Name(), sf.Name)
+		}
 		if _, dup := seen[jsonName]; dup {
 			return nil, fmt.Errorf("%w: %s has duplicate JSON field %q", ErrInvalidConfig, t, jsonName)
 		}
@@ -309,6 +312,9 @@ func buildStruct(t reflect.Type, depth int) (*structSchema, error) {
 func nodeForType(t reflect.Type, spec tagSpec, depth int) (nodeResult, error) {
 	if t == reflect.TypeOf(time.Time{}) {
 		return nodeResult{}, fmt.Errorf("%w: time.Time encodes as an RFC3339 string; use string", ErrUnsupportedType)
+	}
+	if isContextType(t) {
+		return nodeResult{node: &schemaNode{Type: "object"}}, nil
 	}
 	switch t.Kind() {
 	case reflect.String:
@@ -698,6 +704,20 @@ func (s *structSchema) labels(base Label) map[string]Label {
 // Accepting it here would be a silent no-op on a security tag: the developer
 // declares "this value must be an existing handle" on a field the runtime never
 // grounds, and reads the result as a protection that does not exist.
+func (s *structSchema) checkOutputTags() error {
+	for _, f := range s.fields {
+		if isContextType(f.typ) {
+			return fmt.Errorf("%w: %s.%s: Context is not allowed in a task output", ErrInvalidConfig, s.typ, f.goName)
+		}
+		if f.nested != nil {
+			if err := f.nested.checkOutputTags(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *structSchema) checkInputTags() error {
 	for _, f := range s.fields {
 		if f.spec.ground {
@@ -727,6 +747,9 @@ func (s *structSchema) checkInputTags() error {
 // Gate would never honour.
 func (s *structSchema) checkArgTags() error {
 	for _, f := range s.fields {
+		if isContextType(f.typ) {
+			return fmt.Errorf("%w: %s.%s: Context is not allowed in a tool argument", ErrInvalidConfig, s.typ, f.goName)
+		}
 		if f.spec.source != "" {
 			return fmt.Errorf("%w: %s.%s: source applies to a task input field, not to a tool argument", ErrInvalidConfig, s.typ, f.goName)
 		}
@@ -933,6 +956,18 @@ func (s *structSchema) prepareFields(v reflect.Value, prefix string, p Principal
 }
 
 func (f *fieldSchema) prepareValue(fv reflect.Value, path string, p Principal, hs *handleSet, labels map[string]Label, seen *Label) (any, error) {
+	if isContextType(f.typ) {
+		c, _ := fv.Interface().(Context)
+		rendered, l, raised, err := renderContext(c, SourceRef{Kind: "context", ID: path}, hs, true)
+		if err != nil {
+			return nil, err
+		}
+		labels[path] = l
+		if raised {
+			mergeLabel(seen, l)
+		}
+		return rendered, nil
+	}
 	if f.nested != nil {
 		return f.nested.prepareFields(fv, path, p, hs, labels, seen)
 	}

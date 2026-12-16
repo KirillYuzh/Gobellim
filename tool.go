@@ -85,6 +85,9 @@ func (t Tool[A, R]) check() error {
 		// application's ACL, so it would silently fall back to RBAC only.
 		return fmt.Errorf("%w: tool %s: Target is required for a %s operation", ErrInvalidConfig, t.Name, t.Operation)
 	}
+	if contextTypeOf(reflect.TypeOf((*A)(nil)).Elem()) {
+		return fmt.Errorf("%w: tool %s: Context is not allowed in a tool argument", ErrInvalidConfig, t.Name)
+	}
 	s, err := schemaFor[A]()
 	if err != nil {
 		return err
@@ -217,6 +220,9 @@ func checkResultType(t reflect.Type, spec tagSpec, depth int, seen map[reflect.T
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	if isContextType(t) {
+		return nil
+	}
 	if seen[t] {
 		return nil
 	}
@@ -244,6 +250,12 @@ func checkResultType(t reflect.Type, spec tagSpec, depth int, seen map[reflect.T
 		for i := 0; i < t.NumField(); i++ {
 			sf := t.Field(i)
 			if sf.PkgPath != "" {
+				continue
+			}
+			if contextTypeOf(sf.Type) {
+				if sf.Tag.Get("gobellim") != "" {
+					return fmt.Errorf("%w: result %s.%s: gobellim tags are not allowed on a Context field", ErrInvalidConfig, t.Name(), sf.Name)
+				}
 				continue
 			}
 			ts, err := parseTag(sf.Tag.Get("gobellim"))
