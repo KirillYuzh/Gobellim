@@ -193,6 +193,11 @@ func NewTask[In, Out any](e *Engine, cfg TaskConfig) (*Task[In, Out], error) {
 		if err := def.check(); err != nil {
 			return nil, err
 		}
+		if eb, ok := def.(engineBoundTool); ok {
+			if err := eb.checkEngine(e); err != nil {
+				return nil, err
+			}
+		}
 		if err := def.checkGroundSources(inPaths); err != nil {
 			return nil, err
 		}
@@ -245,11 +250,23 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 	if err := p.Validate(); err != nil {
 		return result, err
 	}
+	limits := t.limits
+	if sc, inherited := subagentScopeFrom(ctx); inherited {
+		limits = minLimits(limits, sc.limits)
+		if limits != sc.limits {
+			next := *sc
+			next.limits = limits
+			next.maxDepth = limits.MaxSubagentDepth
+			ctx = context.WithValue(ctx, subagentScopeKey{}, &next)
+		}
+	} else {
+		ctx = context.WithValue(ctx, subagentScopeKey{}, newSubagentScope(limits))
+	}
 	start := t.engine.now()
 	// The caller's context is kept for the final audit event: the per-run
 	// timeout would otherwise drop the very event that explains the timeout.
 	auditCtx := ctx
-	runCtx, cancel := context.WithTimeout(ctx, t.limits.MaxWallTime)
+	runCtx, cancel := context.WithTimeout(ctx, limits.MaxWallTime)
 	defer cancel()
 
 	runID := newRunID()
@@ -312,15 +329,15 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 	if err != nil {
 		return result, err
 	}
-	if len(payload) > t.limits.MaxInputBytes {
-		return result, fmt.Errorf("%w: input is %d bytes, cap is %d", ErrBudget, len(payload), t.limits.MaxInputBytes)
+	if len(payload) > limits.MaxInputBytes {
+		return result, fmt.Errorf("%w: input is %d bytes, cap is %d", ErrBudget, len(payload), limits.MaxInputBytes)
 	}
 
 	maxTokens := t.cfg.MaxTokens
 	if maxTokens <= 0 {
 		// The provider default may be its maximum. Derive a bounded value from
 		// the output budget before the call, not after the bill arrives.
-		maxTokens = max(256, t.limits.MaxOutputBytes/4)
+		maxTokens = max(256, limits.MaxOutputBytes/4)
 	}
 	req := Request{
 		Messages: []Message{
@@ -332,12 +349,12 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 		MaxTokens:  maxTokens,
 	}
 
-	for call := 0; call < t.limits.MaxModelCalls; call++ {
-		if len(req.Messages) > t.limits.MaxContextItems {
-			return result, fmt.Errorf("%w: context has %d items, cap is %d", ErrBudget, len(req.Messages), t.limits.MaxContextItems)
+	for call := 0; call < limits.MaxModelCalls; call++ {
+		if len(req.Messages) > limits.MaxContextItems {
+			return result, fmt.Errorf("%w: context has %d items, cap is %d", ErrBudget, len(req.Messages), limits.MaxContextItems)
 		}
-		if n := requestBytes(req); n > t.limits.MaxContextBytes {
-			return result, fmt.Errorf("%w: context is %d bytes, cap is %d", ErrBudget, n, t.limits.MaxContextBytes)
+		if n := requestBytes(req); n > limits.MaxContextBytes {
+			return result, fmt.Errorf("%w: context is %d bytes, cap is %d", ErrBudget, n, limits.MaxContextBytes)
 		}
 		modelStart := t.engine.now()
 		var resp Response
@@ -365,7 +382,7 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 		})
 
 		if len(resp.Message.ToolCalls) == 0 {
-			out, derr := t.decodeOutput(resp, hs)
+			out, derr := t.decodeOutput(resp, hs, limits)
 			if derr == nil {
 				if err := t.egress(runCtx, p, result.Label); err != nil {
 					return result, err
@@ -376,7 +393,7 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 			}
 			// A bounded repair policy from TaskConfig.InvalidJSONRetries; a budget
 			// error is not repaired, because repeating it costs the same.
-			if retries >= t.cfg.invalidJSONRetries() || !errors.Is(derr, ErrInvalidArgs) || call+1 >= t.limits.MaxModelCalls {
+			if retries >= t.cfg.invalidJSONRetries() || !errors.Is(derr, ErrInvalidArgs) || call+1 >= limits.MaxModelCalls {
 				return result, derr
 			}
 			retries++
@@ -392,10 +409,10 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 		req.Messages = append(req.Messages, resp.Message)
 		for i, tc := range resp.Message.ToolCalls {
 			toolCalls++
-			if toolCalls > t.limits.MaxToolCalls {
-				return result, fmt.Errorf("%w: %d tool calls, cap is %d", ErrMaxSteps, toolCalls, t.limits.MaxToolCalls)
+			if toolCalls > limits.MaxToolCalls {
+				return result, fmt.Errorf("%w: %d tool calls, cap is %d", ErrMaxSteps, toolCalls, limits.MaxToolCalls)
 			}
-			rec, content, escalation := t.runToolCall(runCtx, p, runID, tc, hs, &result.Label)
+			rec, content, escalation := t.runToolCall(runCtx, p, runID, tc, hs, &result.Label, limits)
 			result.ToolCalls = append(result.ToolCalls, rec)
 			if rec.Decision.Kind == Deny {
 				result.Denied++
@@ -415,7 +432,7 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 		}
 	}
 
-	return result, fmt.Errorf("%w: %d model calls", ErrMaxSteps, t.limits.MaxModelCalls)
+	return result, fmt.Errorf("%w: %d model calls", ErrMaxSteps, limits.MaxModelCalls)
 }
 
 // ExecuteApproved runs a pending action after a trusted approver approved it.
@@ -487,7 +504,11 @@ func (t *Task[In, Out]) ExecuteApproved(ctx context.Context, requester, approved
 		return nil, rec, fmt.Errorf("%w: %w: expired at %s", ErrApprovalInvalid, ErrApprovalExpired, pending.ExpiresAt.Format(time.RFC3339))
 	}
 
-	prep, err := ct.def.prepare(ctx, requester, pending.Args, nil, t.limits.MaxArgBytes)
+	limits := t.limits
+	if sc, ok := subagentScopeFrom(ctx); ok {
+		limits = minLimits(limits, sc.limits)
+	}
+	prep, err := ct.def.prepare(ctx, requester, pending.Args, nil, limits.MaxArgBytes)
 	if err != nil {
 		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleInvalidArgs}, Reason: err.Error()}
 		// A refused approval is a Gate decision, so it leaves a record like every
@@ -554,7 +575,7 @@ func (t *Task[In, Out]) ExecuteApproved(ctx context.Context, requester, approved
 	// An approval is a durable decision. The requester's HTTP disconnect
 	// must not cancel the effect after the nonce is claimed; give the handler its
 	// own bounded context instead.
-	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.limits.MaxWallTime)
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limits.MaxWallTime)
 	defer cancel()
 	out, err := t.engine.execute(runCtx, requester, prep)
 	if err != nil {
@@ -582,6 +603,7 @@ func (t *Task[In, Out]) runToolCall(
 	tc ToolCall,
 	hs *handleSet,
 	seen *Label,
+	limits Limits,
 ) (ToolCallRecord, string, *PendingAction) {
 	rec := ToolCallRecord{Name: tc.Name}
 
@@ -600,7 +622,7 @@ func (t *Task[In, Out]) runToolCall(
 	}
 	rec.Operation = ct.spec.operation
 
-	prep, err := ct.def.prepare(ctx, p, json.RawMessage(tc.Args), hs, t.limits.MaxArgBytes)
+	prep, err := ct.def.prepare(ctx, p, json.RawMessage(tc.Args), hs, limits.MaxArgBytes)
 	if err != nil {
 		rule := RuleInvalidArgs
 		if errors.Is(err, ErrUngrounded) {
@@ -631,6 +653,15 @@ func (t *Task[In, Out]) runToolCall(
 
 	switch decision.Kind {
 	case Allow:
+		if err := ctx.Err(); err != nil {
+			rec.Error = err.Error()
+			t.engine.emit(ctx, Event{
+				Kind: EventToolCompleted, RunID: runID, Task: t.cfg.Name,
+				PrincipalID: p.UserID, Tenant: p.Tenant, Tool: ct.spec.name,
+				Operation: ct.spec.operation, Error: "tool-failed",
+			})
+			return rec, toolError("tool failed", ""), nil
+		}
 		start := t.engine.now()
 		out, err := t.engine.execute(ctx, p, prep)
 		if err != nil {
@@ -647,13 +678,16 @@ func (t *Task[In, Out]) runToolCall(
 		// result struct are honoured here: a secret becomes a handle, a patterns
 		// field is masked. The result also labels the answer: the model has now
 		// seen this data, and the answer can repeat it.
-		redacted, resultLabel := redactResult(out, ct.spec.name, hs)
+		redacted, resultLabel := redactResult(unwrapSubagentOutput(out), ct.spec.name, hs)
+		if o, ok := out.(interface{ subagentSensitivity() Sensitivity }); ok {
+			resultLabel.Sensitivity = maxSensitivity(resultLabel.Sensitivity, o.subagentSensitivity())
+		}
 		body, err := marshalNoEscape(redacted)
 		if err != nil {
 			rec.Error = err.Error()
 			return rec, toolError("tool result is not serializable", ""), nil
 		}
-		if len(body) > t.limits.MaxOutputBytes {
+		if len(body) > limits.MaxOutputBytes {
 			rec.Error = "tool result exceeds the output budget"
 			t.engine.emit(ctx, Event{
 				Kind: EventToolCompleted, RunID: runID, Task: t.cfg.Name,
@@ -732,7 +766,7 @@ func (t *Task[In, Out]) pending(runID string, p Principal, c prepared, d Decisio
 	return pa
 }
 
-func (t *Task[In, Out]) decodeOutput(resp Response, hs *handleSet) (Out, error) {
+func (t *Task[In, Out]) decodeOutput(resp Response, hs *handleSet, limits Limits) (Out, error) {
 	var out Out
 	if resp.FinishReason == FinishLength {
 		return out, fmt.Errorf("%w: model output was truncated by the token limit", ErrBudget)
@@ -741,10 +775,10 @@ func (t *Task[In, Out]) decodeOutput(resp Response, hs *handleSet) (Out, error) 
 	if content == "" {
 		return out, fmt.Errorf("%w: empty model output", ErrInvalidArgs)
 	}
-	if len(content) > t.limits.MaxOutputBytes {
-		return out, fmt.Errorf("%w: output is %d bytes, cap is %d", ErrBudget, len(content), t.limits.MaxOutputBytes)
+	if len(content) > limits.MaxOutputBytes {
+		return out, fmt.Errorf("%w: output is %d bytes, cap is %d", ErrBudget, len(content), limits.MaxOutputBytes)
 	}
-	decoded, err := decodeAnswer[Out]([]byte(content), t.limits.MaxOutputBytes)
+	decoded, err := decodeAnswer[Out]([]byte(content), limits.MaxOutputBytes)
 	if err != nil {
 		return out, err
 	}
