@@ -2,7 +2,7 @@
 
 > **Рабочее название:** `gobellim` — небольшая Go-библиотека для безопасного добавления одного LLM use-case в существующий микросервис.
 >
-> **Статус:** design draft v0.2. Реализованы P0, P1 и часть P2: replay/diff, streaming-обновления `Task`, OpenAI-compatible и Anthropic адаптеры, OTel audit sink, live-eval сэмплер, HTTP-обработчики одобрений. Не реализованы sealed continuation, policy migrations, quorum, compensation, `detect` и `Edit` аргументов. Все показатели производительности — цели для проверки, а не измеренные результаты. API ниже описывает реализованную поверхность, кроме явно помеченных нереализованных частей.
+> **Статус:** design draft v0.2. Реализованы P0, P1 и часть P2: replay/diff, streaming-обновления `Task`, OpenAI-compatible и Anthropic адаптеры, OTel audit sink, live-eval сэмплер, продвинутые RAG-рецепты, MCP-клиент, `detect`/guardrails и HTTP-обработчики одобрений. Не реализованы sealed continuation, policy migrations, quorum, compensation и `Edit` аргументов. Все показатели производительности — цели для проверки, а не измеренные результаты. API ниже описывает реализованную поверхность, кроме явно помеченных нереализованных частей.
 
 ## Кратко
 
@@ -134,7 +134,7 @@ gobellim/
   plugins/model/replay/   # optional record/replay model adapter: separate Go module
   eval/                 # deterministic development/CI scorers, live sampler and diffs
   docs/adr/             # принятые архитектурные решения
-  detect/               # необязательные сигнальные детекторы
+  detect/               # необязательные сигнальные детекторы, masking/restore и WrapModel
   knowledge/            # RAG-retrieval, рецепты Rewrite/HyDE/Decompose/ParentChild
   memory/               # история, рабочая и долгая память
   testkit/              # FakeModel, scripted tools, fake clock, malicious cases
@@ -148,7 +148,7 @@ gobellim/
 
 `flow`, `detect`, `httpapproval`, `otel`, `model/*` и `store/*` не должны создавать неявные зависимости core от своих внешних библиотек. В первом прототипе допустимо держать часть файлов в одном Go-пакете; границы на диаграмме — прежде всего границы ответственности.
 
-Реализованы корневой пакет, `flow/`, `store/sql/`, `testkit/`, `testkit/contract/`, `eval/`, `tools/newplugin/`, `examples/app/` и отдельные модули `plugins/audit/langfuse/`, `plugins/audit/otel/`, `plugins/model/gigachat/`, `plugins/model/openai/`, `plugins/model/anthropic/`, `plugins/model/replay/`. `detect/` и `httpapproval/` — P2/P6 и в текущем дереве отсутствуют. Запись и воспроизведение ответов модели с сравнением Gate-решений реализованы в `plugins/model/replay/`; потоковые обновления — по ADR `docs/adr/0001-streaming.md`.
+Реализованы корневой пакет, `flow/`, `store/sql/`, `testkit/`, `testkit/contract/`, `eval/`, `knowledge/`, `memory/`, `detect/`, `httpapproval/`, `tools/newplugin/`, `examples/web/` и отдельные модули `plugins/audit/langfuse/`, `plugins/audit/otel/`, `plugins/model/gigachat/`, `plugins/model/openai/`, `plugins/model/anthropic/`, `plugins/model/replay/`, `plugins/mcp/client/`. Запись и воспроизведение ответов модели с сравнением Gate-решений реализованы в `plugins/model/replay/`; потоковые обновления — по ADR `docs/adr/0001-streaming.md`.
 
 ### Поток запроса
 
@@ -655,7 +655,7 @@ type Classifier interface {
 
 Core публикует события через `slog` и интерфейс `AuditSink`. По умолчанию не логируются полные промпты, сырые ответы, PII, secret values и continuation tokens.
 
-`AuditSink` обязателен: `New` и `flow.New` без `WithAudit` возвращают `ErrInvalidConfig`. Запуск без audit-следа — это решение, которое принимается явно (`SlogSink` с `slog.DiscardHandler`), а не забытая опция.
+`AuditSink` обязателен: `New` и `flow.New` без `WithAudit`, `detect.NewProcessor` без `Sink` возвращают `ErrInvalidConfig`. Запуск без audit-следа — это решение, которое принимается явно (`SlogSink` с `slog.DiscardHandler`), а не забытая опция. События детекторов (`detect.masked`/`escalated`/`denied`/`failed`) несут `Action`, `RuleIDs` и класс ошибки, но не сырой текст и не найденные значения.
 
 Минимальные поля события:
 
@@ -777,7 +777,7 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 | P2        | Sealed continuation, replay/diff, policy migrations, quorum, compensation                                                    | Regression suite показывает decision diff и тестирует отказ при policy drift.                                                |
 | P2        | Model/HTTP adapters, OTel, streaming                                                                                         | Подключаются отдельно и не попадают в обязательные зависимости core.                                                         |
 
-P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat`, `plugins/model/openai`, `plugins/model/anthropic` (model adapters), `plugins/audit/langfuse`, `plugins/audit/otel` (audit sinks), `plugins/model/replay` (record/replay и сравнение Gate-решений), `eval/` (детерминированные скореры, live-сэмплер и сравнение прогонов), `examples/web/` (HTTP-пример с approval flow), `knowledge/` (рецепты `Rewrite`/`HyDE`/`Decompose`/`ParentChild`), `httpapproval/` (`net/http` handlers одобрения/отказа) и поток обновлений `Task` (`StreamingModel`, ADR 0001). P2 (sealed continuation, policy migrations, quorum, compensation, `detect`, `Edit` аргументов) — нет. P3 реализован: структурированные `Branch`/`Loop`/`Parallel`, durable `flow.RunStore` с lease/fencing и `Continue`, ключ идемпотентности шага и вложенный `Task` как инструмент (§8, §8.10, ADR 0002).
+P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat`, `plugins/model/openai`, `plugins/model/anthropic` (model adapters), `plugins/audit/langfuse`, `plugins/audit/otel` (audit sinks), `plugins/model/replay` (record/replay и сравнение Gate-решений), `plugins/mcp/client` (MCP Streamable HTTP и обёртка инструментов), `eval/` (детерминированные скореры, live-сэмплер и сравнение прогонов), `examples/web/` (HTTP-пример с approval flow), `knowledge/` (рецепты `Rewrite`/`HyDE`/`Decompose`/`ParentChild`), `detect/` (детекторы PII/секретов/инъекций, masking/restore, `Processor` и `WrapModel`), `httpapproval/` (`net/http` handlers одобрения/отказа) и поток обновлений `Task` (`StreamingModel`, ADR 0001). P2 (sealed continuation, policy migrations, quorum, compensation, `Edit` аргументов) — нет. P3 реализован: структурированные `Branch`/`Loop`/`Parallel`, durable `flow.RunStore` с lease/fencing и `Continue`, ключ идемпотентности шага и вложенный `Task` как инструмент (§8, §8.10, ADR 0002).
 
 ### Демо
 
@@ -811,7 +811,7 @@ P0 и P1 реализованы, кроме sealed continuation: токена н
 
 - **CaMeL — Defeating Prompt Injections by Design:** https://arxiv.org/abs/2503.18813 — контроль потока, происхождение данных и capabilities. Используем эти принципы, но сохраняем фиксированный workflow Go вместо универсального interpreter/agent runtime.
 - **NVIDIA NeMo Guardrails:** https://github.com/NVIDIA-NeMo/Guardrails и https://docs.nvidia.com/nemo/guardrails/configure-guardrails/yaml-schema/guardrails-configuration — полезное разделение проверок на input, retrieval, execution и output rails. `gobellim` не копирует большой конфигурационный DSL; основная граница безопасности находится в Gate.
-- **cloud-ru-tech/guardrails-llm-filter:** https://github.com/cloud-ru-tech/guardrails-llm-filter — референс для обособленного masking/PII-компонента, не достаточная самостоятельная защита от prompt injection.
+- **cloud-ru-tech/guardrails-llm-filter:** https://github.com/cloud-ru-tech/guardrails-llm-filter — референс и источник правил/валидаторов для обособленного masking/PII-компонента, адаптированный в `detect/`; не достаточная самостоятельная защита от prompt injection.
 - **GLiNER Guard:** https://arxiv.org/html/2605.05277v1 — кандидат для необязательного классификатора/детектора; сначала измерить precision/recall и latency на своих корпусах.
 - **Stripe, Scaling up your microservice testing with Apache Spark:** https://stripe.dev/blog/microservice-testing-with-apache-spark — отделение детерминированной бизнес-логики от request path и replay исторического распределения inputs для измерения регрессий.
 - **OWASP GenAI Security Project, Top 10 for LLM Applications 2026:** https://genai.owasp.org/initiatives/top-10-for-llm-and-genai/ — актуальные классы рисков, включая prompt injection, sensitive information disclosure, excessive agency и unbounded consumption.

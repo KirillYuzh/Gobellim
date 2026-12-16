@@ -17,6 +17,7 @@
 | Поиск по базе знаний, цитаты, pgvector     | [`knowledge.md`](knowledge.md)                                                  |
 | Продвинутые RAG-рецепты                    | [`knowledge.md`](knowledge.md#продвинутые-рецепты)                              |
 | История, рабочая и долгая память           | [`memory.md`](memory.md)                                                        |
+| PII/секреты, инъекции, masking и restore   | [`guardrails.md`](guardrails.md)                                                |
 | HTTP-обработчики одобрения и отказа flow   | [`approval-http.md`](approval-http.md)                                          |
 | MCP-клиент и обёртка инструментов          | [`../plugins/mcp/client/README.md`](../plugins/mcp/client/README.md)            |
 | Audit, Langfuse, OpenTelemetry             | [Observability](#observability)                                                 |
@@ -29,8 +30,8 @@ go get github.com/KirillYuzh/Gobellim
 ```
 
 Core не требует сторонних зависимостей. `flow`, `knowledge`, `memory`,
-`httpapproval`, `store/sql`, `eval` и `plugins/*` это опциональные пакеты или
-модули того же репозитория.
+`detect`, `httpapproval`, `store/sql`, `eval` и `plugins/*` это опциональные
+пакеты или модули того же репозитория.
 
 ## Один безопасный вызов
 

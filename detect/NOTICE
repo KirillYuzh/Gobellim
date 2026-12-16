@@ -1,0 +1,14 @@
+guardrails-llm-filter
+Copyright 2026 Cloud.ru
+
+The built-in rule catalog in rules_builtin.go is derived from the
+cloud-ru/guardrails-llm-filter project
+(https://github.com/cloud-ru-tech/guardrails-llm-filter), licensed under the
+Apache License, Version 2.0, and from the gitleaks project
+(https://github.com/gitleaks/gitleaks), licensed under the MIT License, via the
+gitleaks-derived rules distributed by guardrails-llm-filter.
+
+See the upstream files configs/guardrails_regex_rules.yaml,
+configs/guardrails_regex_rules.gitleaks.generated.yaml and configs/gitleaks.toml.
+The code in this package is an independent Go adaptation for gobellim's models
+and invariants, not the upstream proxy.

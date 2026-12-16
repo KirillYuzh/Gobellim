@@ -15,9 +15,9 @@
 ## Единая проверка
 
 - `make verify` — единственная команда локально и в CI (`test` job workflow
-  `ci.yml`). Она обходит все `go.mod` (корень, `examples/app`,
-  `examples/notebooks`, `plugins/model/gigachat`, `plugins/model/replay`,
-  `plugins/model/openai`, `plugins/model/anthropic`, `plugins/audit/langfuse`,
+  `ci.yml`). Она обходит все `go.mod` (корень, `examples/web`,
+  `plugins/model/gigachat`, `plugins/model/replay`, `plugins/model/openai`,
+  `plugins/model/anthropic`, `plugins/mcp/client`, `plugins/audit/langfuse`,
   `plugins/audit/otel`): build, vet, test с `-race -shuffle=on -count=1`,
   gofumpt и golangci-lint.
 - В CI при отсутствии gofumpt или golangci-lint `make verify` падает; локально
@@ -26,10 +26,13 @@
 
 ## Детерминированный слой
 
-- `internal/importrules` проверяет: корень не импортирует optional-пакеты;
-  runtime-пакеты не импортируют друг друга; у корня нет `require` в `go.mod`;
-  плагины лежат только в `plugins/<kind>/<name>` отдельными модулями с
-  `README.md` и тестом, импортирующим `testkit/contract`.
+- `internal/importrules` проверяет: корень не импортирует optional-пакеты
+  (`flow`, `knowledge`, `memory`, `detect`, `httpapproval`, `store/sql`,
+  `plugins/*`, `eval`); runtime-пакеты не импортируют друг друга (исключения:
+  `store/sql` и `httpapproval` могут импортировать `flow`); у корня нет
+  `require` в `go.mod`; плагины лежат только в `plugins/<kind>/<name>`
+  отдельными модулями с `README.md` и тестом, импортирующим
+  `testkit/contract`.
 - Там же структурные запреты: `func init()`, blank-импорты, `reflect` в
   плагинах, исполнение инструмента `.run()` вне `gate.go`, `time.Now()` в
   корне вне файлов настройки часов, `V2`/`Legacy`-дубли, неучтённые маркеры
@@ -42,8 +45,9 @@
   пути роняет тест, Go-каталог без строки в карте тоже.
 - `tools/newplugin` создаёт скелет `plugins/<kind>/<name>`: `go.mod`,
   `README.md`, реализацию порта, conformance-тест и строку в карте фич.
-- `testkit/contract` покрывает `Model`, `StreamingModel`, `ClaimStore` и
-  `Sink`; streaming-адаптеры обязаны пройти `CheckStreamingModel`.
+- `testkit/contract` покрывает `Model`, `StreamingModel`, `ClaimStore`,
+  `Sink` и `Tool`; streaming-адаптеры обязаны пройти `CheckStreamingModel`,
+  MCP-обёртки инструментов — `CheckTool`.
 
 ## Осознанные ограничения
 
