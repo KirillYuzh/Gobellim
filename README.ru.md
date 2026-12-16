@@ -380,6 +380,24 @@ out, err := wf.Resume(ctx, approver, *res.Suspension, res.State, flow.VerdictApp
 four-eyes, право requester'а, пересчитанный digest и атомарный claim. Отказ тоже
 забирает nonce: сказанное «нет» нельзя позже повторить как «да».
 
+Workflow умеет ветвиться кодом (`.Branch`), повторять тело с ограничением
+(`.Loop(id, max, until, body)`) и запускать явные параллельные ветви
+(`.Parallel` с явным `merge`; каждая ветвь получает свою JSON-копию состояния).
+Превышение лимита цикла — ошибка с `gobellim.ErrMaxSteps`. С
+`flow.WithRunStore(store, ttl)` flow делает чекпоинт после каждого шага под
+lease с fencing token, а `wf.Continue(ctx, requester, runID)` восстанавливает
+запуск после падения между шагами без повторного claim одобрения. Каждый шаг
+видит `flow.StepKeyFrom(ctx)` для идемпотентных внешних эффектов; повторный
+клиентский `Resume` по-прежнему `ErrReplay`. Exactly-once для внешнего эффекта не
+обещается — см. [`docs/adr/0002-durable-flow.md`](./docs/adr/0002-durable-flow.md).
+
+Вложенный `Task` можно отдать модели родителя как инструмент через
+`gobellim.NewSubagentTool(task, gobellim.SubagentConfig[Args, In]{...})`. Он
+объявляется как `OperationCompute` или `OperationRead`, обязан использовать тот
+же `Engine` (тот же Gate и `Principal`), ограничен
+`Limits.MaxSubagentDepth` и `Limits.MaxSubagentCalls`, а результат возвращает как
+`Untrusted`.
+
 `Suspension` и состояние хранит приложение. Suspension, собранный из тела
 запроса, — это `ErrFlowDrift`, потому что выпустивший flow его подписывает. Без
 `WithStore` claim store живёт в процессе; между репликами нужен общий `Store` и
@@ -489,6 +507,7 @@ cd site && npm install && npm run dev
 - [`plugins/model/openai`](./plugins/model/openai) — OpenAI-compatible model adapter.
 - [`plugins/model/anthropic`](./plugins/model/anthropic) — Anthropic model adapter.
 - [`docs/adr/0001-streaming.md`](./docs/adr/0001-streaming.md) — решение по streaming.
+- [`docs/adr/0002-durable-flow.md`](./docs/adr/0002-durable-flow.md) — durable flow, lease/fencing и идемпотентность шага.
 
 ## Участие
 

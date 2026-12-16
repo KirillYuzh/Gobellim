@@ -377,6 +377,24 @@ permission, four-eyes, the requester's action permission, the recomputed digest
 and an atomic claim. A rejection claims the nonce too, so a "no" cannot be
 replayed as a "yes".
 
+Workflows can branch by code (`.Branch`), repeat a body up to a bound
+(`.Loop(id, max, until, body)`) and run explicit parallel branches
+(`.Parallel` with an explicit `merge`; each branch gets its own JSON copy of the
+state). Exceeding a loop bound is an error wrapping `gobellim.ErrMaxSteps`.
+With `flow.WithRunStore(store, ttl)` the flow checkpoints after every step under
+a lease with a fencing token, and `wf.Continue(ctx, requester, runID)` recovers a
+run after a crash between steps without re-claiming an approval. Every step sees
+`flow.StepKeyFrom(ctx)` for idempotent external effects; repeated client
+`Resume` is still `ErrReplay`. Exactly-once for an external effect is not
+promised — see [`docs/adr/0002-durable-flow.md`](./docs/adr/0002-durable-flow.md).
+
+A nested `Task` can be offered to a parent model as a tool with
+`gobellim.NewSubagentTool(task, gobellim.SubagentConfig[Args, In]{...})`. It is
+declared `OperationCompute` or `OperationRead`, must share the parent's
+`Engine` (the same Gate and `Principal`), is bounded by
+`Limits.MaxSubagentDepth` and `Limits.MaxSubagentCalls`, and returns its result
+as `Untrusted`.
+
 The `Suspension` and the state are yours to store. A suspension built from a
 request body is `ErrFlowDrift`, because the issuing flow signs it. Without
 `WithStore` the claim store is process-local; between replicas, share a `Store`
@@ -486,6 +504,7 @@ cd site && npm install && npm run dev
 - [`plugins/model/openai`](./plugins/model/openai) — OpenAI-compatible model adapter.
 - [`plugins/model/anthropic`](./plugins/model/anthropic) — Anthropic model adapter.
 - [`docs/adr/0001-streaming.md`](./docs/adr/0001-streaming.md) — streaming port decision.
+- [`docs/adr/0002-durable-flow.md`](./docs/adr/0002-durable-flow.md) — durable flow, lease/fencing and step idempotency.
 
 ## Contributing
 

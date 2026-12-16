@@ -420,7 +420,7 @@ Decide(principal, tool, canonicalArgs, labels, currentPolicy)
 
 ## 8. Workflow и HITL
 
-Workflow рассчитан на типовые use-cases с последовательными шагами, ветвлениями и подтверждением вне модели — не на произвольный durable execution engine. В первой версии не поддерживаются параллельные ветви, циклы и динамически генерируемые шаги.
+Workflow рассчитан на типовые use-cases с последовательными шагами, ветвлениями и подтверждением вне модели — не на произвольный durable execution engine. `flow` поддерживает структурированное дерево: `Step`, `Approve`, `Branch` с маршрутизацией кодом приложения, ограниченный `Loop(max, until)` и `Parallel` с явным `merge`. Превышение лимита цикла — ошибка с `gobellim.ErrMaxSteps`. Ветви `Parallel` работают на JSON-копии состояния, изменения видны только через `merge`; динамически генерируемые шаги не поддерживаются.
 
 ### 8.1. Модель
 
@@ -450,6 +450,31 @@ wf.Step("prepare", prepareRefund).
 
 `flow.FromEngine` берёт authorizer, audit sink, claim store, часы и ключ подписи у `Engine` (`Engine.Deps`). Два разных authorizer в одном use-case означали бы, что Gate проверяет вызывающего по одному ACL, а одобрение — по другому. `flow.New` остаётся для flow без Task вокруг него.
 
+Структурированные конструкции задаются кодом:
+
+```go
+wf.Branch("route", func(ctx context.Context, p gobellim.Principal, s RefundCase) (string, error) {
+	if s.Cents > 1000 { return "approve", nil }
+	return "auto", nil
+}, map[string]func(*flow.Flow[RefundCase]){
+	"approve": func(b *flow.Flow[RefundCase]) { b.Approve("manager", managerConfig) },
+	"auto":    func(b *flow.Flow[RefundCase]) { b.Step("execute", executeRefund) },
+})
+
+wf.Loop("attempts", 3,
+	func(ctx context.Context, p gobellim.Principal, s RefundCase) (bool, error) { return s.Done, nil },
+	func(body *flow.Flow[RefundCase]) { body.Step("attempt", attempt) })
+
+wf.Parallel("checks",
+	[]flow.ParallelBranch[RefundCase]{{ID: "risk", Run: riskCheck}, {ID: "stock", Run: stockCheck}},
+	func(ctx context.Context, p gobellim.Principal, s *RefundCase, results map[string]RefundCase) error {
+		s.Checked = true
+		return nil
+	})
+```
+
+Одобрение внутри `Branch` или `Loop` продолжает выполнение с того же места по подписанному `Cursor`; уже завершённые шаги не перевычисляются. `ParallelBranch` — обычная функция, поэтому границы одобрения внутри неё нет; ошибка любой ветви отменяет остальные и пропускает `merge`. Каждый шаг и каждая ветвь получают детерминированный ключ идемпотентности через `flow.StepKeyFrom(ctx)` (ID — через `flow.StepIDFrom(ctx)`).
+
 ### 8.2. Состояния
 
 `Running → Suspended → Running → Done` — обычный путь. Дополнительные конечные состояния: `Rejected`, `Expired`, `Failed`. Компенсации (`Compensating`) и `Cancelled` в текущей реализации отсутствуют.
@@ -470,8 +495,11 @@ const (
 type Result[S any] struct {
     Status     Status
     State      S
-    Suspension *Suspension // token, approval card, expiry
+    Suspension *Suspension // token, approval card, expiry, Cursor, RunID
+    RunID      string      // identity of the flow run, stable across resume
 }
+
+// Suspension also signs RunID and Cursor []CursorFrame; editing either is ErrFlowDrift.
 ```
 
 Ошибка возвращается вторым значением, а не полем `Result`: два канала для одного факта заставляли бы вызывающего проверять оба.
@@ -518,7 +546,7 @@ Go не умеет безопасно сериализовать стек про
 
 `flow` не выпускает continuation token и не шифрует состояние. `Run` возвращает `Suspension` (nonce, карточка, expiry, requester) и `State`; приложение хранит оба у себя и передаёт обратно в `Resume`. Запечатанный токен требовал бы собственного формата, ключа, ротации и миграции, то есть второго хранилища рядом с обычным серверным. В текущей версии его нет.
 
-Следствия, которые нужно знать при интеграции. `Suspension` подписан тем же ключом, что и `PendingAction` (`gobellim.Sealer`), поэтому объект, который выпустивший flow не подписывал, — `ErrFlowDrift`; всё равно загружать его следует только из собственного хранилища. Подпись покрывает nonce, карточку, expiry и requester: порча любого поля отклоняется до `Authorizer`. `Resume` заново вычисляет цель и digest действия из `State`, так что подмена карточки не даёт выполнить другое действие. Ключ подписи случайный, если не задан `WithApprovalKey`: тогда одобрение, эскалированное на одной реплике, не исполнится на другой. Общий ключ без общего `ClaimStore` (в `flow` — `WithSealer` без `WithStore`) — `ErrInvalidConfig`: иначе одно одобрение исполнилось бы по разу на каждой реплике.
+Следствия, которые нужно знать при интеграции. `Suspension` подписан тем же ключом, что и `PendingAction` (`gobellim.Sealer`), поэтому объект, который выпустивший flow не подписывал, — `ErrFlowDrift`; всё равно загружать его следует только из собственного хранилища. Подпись покрывает nonce, версию, `RunID`, `Cursor`, карточку (включая `Provenance.Sensitivity`), expiry и requester: порча любого поля отклоняется до `Authorizer`. Пустой `Cursor` допускается только для одобрения верхнего уровня. `Resume` заново вычисляет цель и digest действия из `State`, так что подмена карточки не даёт выполнить другое действие. Ключ подписи случайный, если не задан `WithApprovalKey`: тогда одобрение, эскалированное на одной реплике, не исполнится на другой. Общий ключ без общего `ClaimStore` (в `flow` — `WithSealer` без `WithStore`) — `ErrInvalidConfig`: иначе одно одобрение исполнилось бы по разу на каждой реплике.
 
 ### 8.6. Resume: обязательные проверки
 
@@ -535,23 +563,29 @@ Go не умеет безопасно сериализовать стек про
 
 В реализации пункты 1–6, 8 и 10 выполняет `flow.Resume`, пункт 9 — `Store.Claim`, а исполнение самого действия — `Task.ExecuteApproved` в шаге после `Approve` (он же повторяет tenant/authz/`Validate` и сверяет digest). `id` шага в токене сверяется с текущим шагом flow, а не только его индекс. `VerdictUnknown` отклоняется: нулевое значение не является одобрением.
 
+При включённом `WithRunStore` `Resume` берёт lease запуска на `Suspension.RunID` до любых claim/эффектов, сохраняет `Running`-чекпоинт (`Suspension=nil`, курсор на следующий узел, состояние в JSON) сразу после `Claim` и до шагов после одобрения, а затем чекпоинтит каждый завершённый шаг. `Continue(ctx, principal, runID)` восстанавливает `Running`-запись без повторного `Claim`: `Suspended` возвращает сохранённую остановку, терминальные статусы — сохранённый результат, а `Running` продолжает с курсора с тем же `StepKeyFrom`-ключом. `Continue` требует, чтобы вызывающий был тем же `UserID`/`Tenant`, что начал запуск (`ErrUnauthorized` иначе), и восстанавливает approver только из серверной записи `RunStore`. Повторный клиентский `Resume` с тем же `Suspension` всё равно возвращает `ErrReplay` и не исполняет шаг второй раз.
+
 Если политика теперь запрещает действие, одобрение не переопределяет её: `ExecuteApproved` вернёт `ErrApprovalInvalid`, а workflow перейдёт в отказ.
 
 ### 8.7. Store и фактические гарантии
 
 Хранилище опционально; без него `flow` использует process-local `MemStore`.
 
-| Режим         | Где состояние                                            | Реальная гарантия                                                                                                                                                        |
-| ------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| L0 / MemStore | Continuation зашифрован и передан клиенту                | Лёгкая интеграция и resume на разных репликах. Внутри одного процесса второй resume отклоняется; между репликами одноразовость не гарантируется.                         |
-| L1 / Store    | Тот же token или opaque reference + общая таблица claims | Атомарный claim nonce между репликами, TTL и ограничение повторного resume.                                                                                              |
-| L2 / journal  | L1 + устойчивый журнал checkpoint/step results           | Восстановление согласованных шагов после crash до оговорённой границы; требует чётких idempotency контрактов. Не является заменой полноценному durable execution engine. |
+| Режим         | Где состояние                                            | Реальная гарантия                                                                                                                                                 |
+| ------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L0 / MemStore | Состояние и `Suspension` хранит приложение               | Внутри одного процесса второй resume отклоняется; между репликами одноразовость и состояние не гарантируются.                                                     |
+| L1 / Store    | Тот же token или opaque reference + общая таблица claims | Атомарный claim nonce между репликами, TTL и ограничение повторного resume.                                                                                       |
+| L2 / RunStore | L1 + `flow.RunStore` с lease TTL и fencing token         | Чекпоинт после каждого шага и `Continue` после падения процесса; at-least-once с `StepKeyFrom`-ключом. Не является заменой полноценному durable execution engine. |
 
-`Store` предоставляет атомарный `Claim` nonce. SQL-адаптер принимает `*sql.DB`, подключённый сервисом; библиотека не поднимает БД и не привозит драйвер. Дубликат nonce — это `(false, nil)`, а не ошибка БД; для PostgreSQL и SQLite есть `ConflictClause`, для MySQL — `InsertPrefix("INSERT IGNORE")` и пустой conflict clause (иначе `clientFoundRows` превращает дубликат в «выигранный» claim). Просроченные nonce удаляются через `Prune`. При недоступности Store операция `Resume` завершается fail-closed.
+`Store` предоставляет атомарный `Claim` nonce и остаётся интерфейсом с одним методом; `flow.RunStore` его не заменяет. SQL-адаптер принимает `*sql.DB`, подключённый сервисом; библиотека не поднимает БД и не привозит драйвер. Дубликат nonce — это `(false, nil)`, а не ошибка БД; для PostgreSQL и SQLite есть `ConflictClause`, для MySQL — `InsertPrefix("INSERT IGNORE")` и пустой conflict clause (иначе `clientFoundRows` превращает дубликат в «выигранный» claim). Просроченные nonce удаляются через `Prune`. При недоступности Store операция `Resume` завершается fail-closed.
+
+`flow.RunStore` — отдельный порт для чекпоинтов запуска: `Load`, `Acquire(runID, owner, ttl)`, `Save(rec, lease)` и `Release`. `Acquire` атомарен: при живом lease возвращает `false`, иначе увеличивает монотонный `Fence` и выдаёт lease до `now+ttl`. Просроченный lease можно перехватить, и `Fence` при этом растёт. `Save` пишет только с текущим `Fence` и до истечения lease, иначе — ошибка с `ErrLeaseLost` и без записи; поэтому просроченный или устаревший писатель не перезапишет чекпоинт. `flow.MemRunStore` — процессная реализация для тестов и одной реплики; приложение или общий адаптер поверх БД обеспечивают межрепликовое владение. `WithRunStore` требует положительный TTL; `FromEngine` его не включает.
 
 Схема таблицы claims — миграция приложения, а не библиотеки: адаптер не создаёт таблиц. DDL с индексом по `expires_at` (иначе `Prune` сканирует таблицу) задокументирован в самом пакете `store/sql`.
 
 **Exactly-once для внешнего эффекта не обещаем.** После отправки запроса во внешний API и падения процесса библиотека может не знать, применился ли эффект. Реалистичная семантика — at-least-once + idempotency key, поддерживаемый системой-получателем, либо транзакционный механизм на стороне приложения.
+
+Окно между `Claim` и эффектом при `WithRunStore`: `Claim` идёт до шагов после одобрения; сразу после него сохраняется `Running`-запись с курсором на следующий шаг. Падение до эффекта означает, что `Continue` выполнит шаг с тем же `StepKeyFrom`-ключом; падение после эффекта, но до чекпоинта означает, что `Continue` повторит шаг с тем же ключом. Внешняя система обязана дедуплицировать по этому ключу. Повторный `Resume` того же `Suspension` упирается в `Claim` и возвращает `ErrReplay` без исполнения.
 
 ### 8.8. Compensation
 
@@ -568,6 +602,15 @@ Go не умеет безопасно сериализовать стек про
 Не вводить режим, в котором Gate логирует `would_deny`, а затем автоматически исполняет запрещённую выплату, отправку или удаление. Если legacy behavior сознательно оставлен на время миграции, это явное решение хозяина сервиса и не должно называться защищённым режимом библиотеки.
 
 В текущей реализации есть только `Enforce`. `DryRun` достигается подменой tool handlers в тестовой сборке (см. `testkit`), а не отдельным режимом runtime. `ShadowPolicy` — P2.
+
+### 8.10. Вложенный Task как инструмент (субагент)
+
+`gobellim.NewSubagentTool[Args, In, Out](task, SubagentConfig[Args, In])` оборачивает вложенный `Task` в `ToolDef` для родительской задачи. Субагент объявляется как `OperationCompute` или `OperationRead` (для `Read` обязателен `Target`); `Input` строит вход вложенной задачи из того же `Principal` и уже прошедших Gate аргументов.
+
+- Субагент обязан использовать тот же `*Engine`, что и родитель: `NewTask` отклоняет другой Engine с `ErrInvalidConfig`. Поэтому у него общий authorizer, audit sink, model, claim store и Gate; inner tool calls проходят обычный Gate с тем же `Principal`.
+- `Limits.MaxSubagentDepth` (по умолчанию 2) ограничивает глубину вложенности, `Limits.MaxSubagentCalls` (по умолчанию 3) — суммарное число вызовов субагентов в дереве одного запуска. Бюджет общий для всего дерева и не сбрасывается дочерней задачей; эффективные лимиты дочерней задачи урезаются до лимитов родителя. Превышение возвращает ошибку с `ErrMaxSteps`.
+- Результат субагента всегда возвращается родителю как `Untrusted` (integrity не повышается), с сохранением худшей sensitivity дочернего результата; поля результата с тегами `sensitivity` маскируются как у обычного инструмента.
+- Если вложенный Gate эскалирует действие, `PendingAction` не исполняется и не передаётся родителю: вызов субагента возвращает ошибку. Ошибка или отмена субагента не исполняет внешний эффект.
 
 ## 9. Детекторы, egress и бюджеты
 
@@ -595,7 +638,7 @@ type Classifier interface {
 
 ### 9.3. Бюджеты
 
-Обязательны настройки `MaxInputBytes`, `MaxOutputBytes`, `MaxArgBytes`, `MaxContextBytes`, `MaxToolCalls`, `MaxWallTime`, `MaxModelCalls`, `MaxContextItems` и предельной длины continuation. `MaxContextItems` считает сообщения и при дефолтах почти недостижим; реальный объём ограничивает `MaxContextBytes` — сумма текста сообщений и аргументов tool calls. Бюджеты можно уточнить на задачу через `TaskConfig.Limits`; нулевое поле наследует значение `Engine`. Числа по умолчанию фиксируются после бенчмарков и eval; настраиваемые бюджеты передаются в runtime, а не только указываются модели в prompt.
+Обязательны настройки `MaxInputBytes`, `MaxOutputBytes`, `MaxArgBytes`, `MaxContextBytes`, `MaxToolCalls`, `MaxWallTime`, `MaxModelCalls`, `MaxContextItems`, `MaxSubagentDepth`, `MaxSubagentCalls` и предельной длины continuation. `MaxContextItems` считает сообщения и при дефолтах почти недостижим; реальный объём ограничивает `MaxContextBytes` — сумма текста сообщений и аргументов tool calls. Бюджеты можно уточнить на задачу через `TaskConfig.Limits`; нулевое поле наследует значение `Engine`. Числа по умолчанию фиксируются после бенчмарков и eval; настраиваемые бюджеты передаются в runtime, а не только указываются модели в prompt.
 
 ### 9.4. Выходная безопасность
 
@@ -731,7 +774,7 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 | P2        | Sealed continuation, replay/diff, policy migrations, quorum, compensation                                                    | Regression suite показывает decision diff и тестирует отказ при policy drift.                                                |
 | P2        | Model/HTTP adapters, OTel, streaming                                                                                         | Подключаются отдельно и не попадают в обязательные зависимости core.                                                         |
 
-P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat`, `plugins/model/openai`, `plugins/model/anthropic` (model adapters), `plugins/audit/langfuse`, `plugins/audit/otel` (audit sinks), `plugins/model/replay` (record/replay и сравнение Gate-решений), `eval/` (детерминированные скореры, live-сэмплер и сравнение прогонов), `examples/app/` (HTTP-пример с approval flow) и поток обновлений `Task` (`StreamingModel`, ADR 0001). P2 (sealed continuation, policy migrations, quorum, compensation, `detect`, `httpapproval`, `Edit` аргументов) — нет.
+P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat`, `plugins/model/openai`, `plugins/model/anthropic` (model adapters), `plugins/audit/langfuse`, `plugins/audit/otel` (audit sinks), `plugins/model/replay` (record/replay и сравнение Gate-решений), `eval/` (детерминированные скореры, live-сэмплер и сравнение прогонов), `examples/app/` (HTTP-пример с approval flow) и поток обновлений `Task` (`StreamingModel`, ADR 0001). P2 (sealed continuation, policy migrations, quorum, compensation, `detect`, `httpapproval`, `Edit` аргументов) — нет. P3 реализован: структурированные `Branch`/`Loop`/`Parallel`, durable `flow.RunStore` с lease/fencing и `Continue`, ключ идемпотентности шага и вложенный `Task` как инструмент (§8, §8.10, ADR 0002).
 
 ### Демо
 

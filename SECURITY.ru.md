@@ -90,6 +90,11 @@ Gobellim до 1.0. Поддерживается только последний 
 | одобрение одноразово                             | `TestExecuteApprovedIsSingleUse`, `TestParallelResume`                                                       |
 | цель одобрения привязана к tenant                | `TestResumeRejectsForeignTenantTarget`                                                                       |
 | подделанная карточка отклоняется                 | `TestTamperedCard`                                                                                           |
+| восстановление сохраняет границу requester'а     | `TestContinueRequiresSameRequester`                                                                          |
+| восстановление возвращает approver               | `TestContinueRestoresApprover`                                                                               |
+| субагент делит Engine и Gate с родителем         | `TestSubagentRejectsDifferentEngineAtParentNewTask`, `TestSubagentSharesPrincipal`                           |
+| бюджеты субагента и Untrusted-результат          | `TestSubagentDepthBudget`, `TestSubagentCallsBudget`, `TestSubagentResultIsUntrusted`                        |
+| одобрение субагента не исполняет эффект          | `TestSubagentApprovalRequiredDoesNotExecute`                                                                 |
 | `MaxTokens` ограничен                            | `TestRequestCarriesBoundedMaxTokens`                                                                         |
 | claim store ограничен                            | `TestMemClaimsIsBounded`                                                                                     |
 | один Engine и Task безопасны к гонкам            | `TestTaskRunIsConcurrentSafe` (с `-race`)                                                                    |

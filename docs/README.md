@@ -226,6 +226,22 @@ flow использует process-local `MemStore`: повторный resume в
 Claim ставится до внешнего эффекта: падение в этом окне теряет одобрение, а не
 рискует двойным исполнением; восстановление — сверка с провайдером.
 
+Для структурированных сценариев есть `.Branch`, ограниченный `.Loop` и
+`.Parallel` с явным `merge` (каждая ветвь работает на JSON-копии состояния;
+превышение лимита цикла — `gobellim.ErrMaxSteps`). С `flow.WithRunStore(store,
+ttl)` flow сохраняет чекпоинт после каждого шага под lease с fencing token;
+`wf.Continue(ctx, requester, runID)` продолжает запуск после падения между
+шагами, требует того же `UserID`/`Tenant` и не забирает approval nonce заново.
+Ключ идемпотентности шага — `flow.StepKeyFrom(ctx)`; внешний эффект должен быть
+идемпотентен по нему (`docs/adr/0002-durable-flow.md`).
+
+Вложенный `Task` как инструмент задаётся
+`gobellim.NewSubagentTool(task, gobellim.SubagentConfig[Args, In]{...})`:
+операция только `Compute` или `Read`, тот же `Engine`/Gate/`Principal`, лимиты
+`MaxSubagentDepth` и `MaxSubagentCalls`, результат всегда `Untrusted`. Если
+внутренний Gate эскалирует действие, оно не исполняется и не передаётся
+родителю как `PendingAction` (`DESIGN.md` §8.10).
+
 ## Поток и повторы
 
 `gobellim.StreamingModel` — необязательное расширение `Model`:
