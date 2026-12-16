@@ -91,6 +91,11 @@ check fails CI instead of silently weakening the library.
 | an approval is single-use                           | `TestExecuteApprovedIsSingleUse`, `TestParallelResume`                                                       |
 | an approval target is tenant-bound                  | `TestResumeRejectsForeignTenantTarget`                                                                       |
 | a tampered card is rejected                         | `TestTamperedCard`                                                                                           |
+| durable recovery keeps the requester boundary       | `TestContinueRequiresSameRequester`                                                                          |
+| durable recovery restores the approver              | `TestContinueRestoresApprover`                                                                               |
+| a subagent shares the parent's Engine and Gate      | `TestSubagentRejectsDifferentEngineAtParentNewTask`, `TestSubagentSharesPrincipal`                           |
+| subagent budgets and Untrusted result               | `TestSubagentDepthBudget`, `TestSubagentCallsBudget`, `TestSubagentResultIsUntrusted`                        |
+| subagent approval never executes an effect          | `TestSubagentApprovalRequiredDoesNotExecute`                                                                 |
 | `MaxTokens` is bounded                              | `TestRequestCarriesBoundedMaxTokens`                                                                         |
 | the claim store is bounded                          | `TestMemClaimsIsBounded`                                                                                     |
 | one Engine and Task are race-free                   | `TestTaskRunIsConcurrentSafe` (with `-race`)                                                                 |

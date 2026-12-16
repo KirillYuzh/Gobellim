@@ -52,6 +52,8 @@ export LANGFUSE_HOST='https://cloud.langfuse.com'
 | `05_gigachat_task`      | реальный GigaChat free tier: вопрос → JSON-ответ, audit                       | GigaChat |
 | `06_gigachat_approval`  | GigaChat предлагает refund, Gate эскалирует, tool не выполняется              | GigaChat |
 | `07_task_flow_approval` | Task эскалирует внутри flow: Suspension, одобрение, `ExecuteApproved`, replay | нет      |
+| `08_flow_p3`            | Branch, Loop, Parallel, одобрение внутри ветви, RunStore и `Continue`         | нет      |
+| `09_subagent`           | вложенный Task как инструмент: общий Gate, Untrusted-результат, no-effect     | нет      |
 
 ## Как читать вывод
 
