@@ -151,6 +151,8 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 | -------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `*.go`                     | the root `gobellim` package: `Engine`, `Task`, `Tool`, `Gate`, labels, handles, schema, audit          |
 | `flow/`                    | sequential workflow, approval card, `Suspension` the application stores, `Store` interface, `MemStore` |
+| `knowledge/`               | RAG retrieval pipeline, hybrid RRF, search tool and advanced recipes                                   |
+| `memory/`                  | scoped history, working and semantic memory plus recall tool                                           |
 | `store/sql/`               | `database/sql` claims adapter with `Prune`                                                             |
 | `stream.go`                | optional `StreamingModel` port, `StreamUpdate` and stream assembly                                     |
 | `plugins/audit/langfuse/`  | separate module: Langfuse audit sink (batched, dry-run)                                                |

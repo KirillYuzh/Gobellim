@@ -16,16 +16,16 @@ flowchart LR
 
 ## Основные типы
 
-| Тип или функция                                   | Назначение                                                                                                 |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `knowledge.Query`                                 | запрос: `Text`, `Collection`, `TopK`, `Principal`                                                          |
-| `knowledge.Hit`                                   | чанк: `ChunkID`, `DocumentID`, `Version`, `TenantID`, `Text`, `Source`, `Sensitivity`, `Score`, `Metadata` |
-| `knowledge.Retriever`                             | интерфейс `Retrieve(ctx, Query) ([]Hit, error)`                                                            |
-| `knowledge.Reranker`                              | интерфейс `Rerank(ctx, query, hits) ([]Hit, error)`                                                        |
-| `knowledge.NewPipeline(retriever, sink, opts...)` | валидация, фильтрация, бюджет и audit                                                                      |
-| `knowledge.Hybrid(rrfK, retrievers...)`           | объединение нескольких ретриверов через RRF                                                                |
-| `knowledge.NewSearchTool(SearchConfig)`           | `OperationRead` инструмент для модели                                                                      |
-| `knowledge.Result`                                | `{Context gobellim.Context, Citations []Citation}`                                                         |
+| Тип или функция                                   | Назначение                                                                                                             |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.Query`                                 | запрос: `Text`, `Collection`, `TopK`, `Principal`                                                                      |
+| `knowledge.Hit`                                   | чанк: `ChunkID`, `DocumentID`, `Version`, `TenantID`, `Text`, `Source`, `Sensitivity`, `Score`, `Metadata`, `ParentID` |
+| `knowledge.Retriever`                             | интерфейс `Retrieve(ctx, Query) ([]Hit, error)`                                                                        |
+| `knowledge.Reranker`                              | интерфейс `Rerank(ctx, query, hits) ([]Hit, error)`                                                                    |
+| `knowledge.NewPipeline(retriever, sink, opts...)` | валидация, фильтрация, бюджет и audit                                                                                  |
+| `knowledge.Hybrid(rrfK, retrievers...)`           | объединение нескольких ретриверов через RRF                                                                            |
+| `knowledge.NewSearchTool(SearchConfig)`           | `OperationRead` инструмент для модели                                                                                  |
+| `knowledge.Result`                                | `{Context gobellim.Context, Citations []Citation}`                                                                     |
 
 Опции `Pipeline`: `WithTopK(n)` (по умолчанию 5, диапазон 1..50),
 `WithMaxContextBytes(n)` (по умолчанию 32 KiB) и `WithReranker(r)`. `sink`
@@ -279,6 +279,82 @@ if err != nil {
 	return err
 }
 ```
+
+### Продвинутые рецепты
+
+`Rewrite`, `HyDE`, `Decompose` и `ParentChild` собирают существующий
+`Retriever` в более длинный шаг. Рецепт не вызывает модель и не делает скрытых
+запросов: переписывание, гипотетический документ и декомпозиция задаются узкими
+портами, которые приложение реализует отдельным ограниченным `Task`.
+
+| Порт                              | Метод                                            | Назначение                         |
+| --------------------------------- | ------------------------------------------------ | ---------------------------------- |
+| `knowledge.QueryRewriter`         | `Rewrite(ctx, query) (string, error)`            | переписать запрос                  |
+| `knowledge.HypotheticalGenerator` | `Hypothesize(ctx, query) (string, error)`        | построить гипотетический документ  |
+| `knowledge.QueryDecomposer`       | `Decompose(ctx, query) ([]string, error)`        | разбить запрос на подзапросы       |
+| `knowledge.ParentFetcher`         | `FetchParents(ctx, q, parentIDs) ([]Hit, error)` | получить родительские чанки батчем |
+
+| Рецепт                       | Конфиг              | Параметры                                                                             |
+| ---------------------------- | ------------------- | ------------------------------------------------------------------------------------- |
+| `knowledge.Rewrite(cfg)`     | `RewriteConfig`     | `Retriever`, `Rewriter`, `RRFK`, `MaxQueries`, `MaxQueryBytes`, `KeepOriginal`        |
+| `knowledge.HyDE(cfg)`        | `HyDEConfig`        | `Retriever`, `Generator`, `RRFK`, `MaxQueryBytes`, `MaxDocumentBytes`, `KeepOriginal` |
+| `knowledge.Decompose(cfg)`   | `DecomposeConfig`   | `Retriever`, `Decomposer`, `RRFK`, `MaxSubqueries`, `MaxQueryBytes`, `KeepOriginal`   |
+| `knowledge.ParentChild(cfg)` | `ParentChildConfig` | `Retriever`, `Fetcher`, `MaxParents`, `MaxParentBytes`                                |
+
+`RRFK=0` берёт 60. Нулевые лимиты берут значения по умолчанию:
+`MaxQueries=2`, `MaxQueryBytes=2048`, `MaxSubqueries=8`, `MaxDocumentBytes=16 KiB`,
+`MaxParents=8`, `MaxParentBytes=32 KiB`; отрицательное значение это
+`ErrInvalidConfig`. Пустой результат порта это `ErrInvalidQuery`, превышение
+лимита это `ErrBudget`, ошибка порта или ретривера возвращается обёрнутой, без
+тихого fallback. Каждый хит проверяется как обычно, а RRF сохраняет худшую
+sensitivity дубликата.
+
+`Rewrite`, `HyDE` и `Decompose` опрашивают ретривер для сгенерированных
+запросов и, при `KeepOriginal`, для исходного запроса; одинаковые строки
+дедуплицируются до вызовов, результаты объединяются RRF. `MaxQueries` считает
+вызовы `Rewrite` (исходный запрос плюс переписанный), `MaxSubqueries` считает
+подзапросы от порта.
+
+`ParentChild` оставляет хит с пустым `ParentID` как есть. Для остальных он один
+раз вызывает `FetchParents` с уникальными ID и заменяет ребёнка родителем;
+несколько детей с одним родителем дают один хит. Родители проверяются на tenant
+и sensitivity; sensitivity родителя поднимается до худшей sensitivity его
+детей и никогда не понижается. Отсутствующий, неизвестный или повторный родитель
+это `ErrInvalidQuery`; превышение `MaxParents` (до вызова) или суммарного
+размера текста родителей `MaxParentBytes` это `ErrBudget`.
+
+Пример порта поверх отдельного `Task`:
+
+```go
+type rewriteInput struct {
+	Query string `gobellim:"required"`
+}
+type rewriteOutput struct {
+	Query string
+}
+
+type queryRewriter struct {
+	task *gobellim.Task[rewriteInput, rewriteOutput]
+	p    gobellim.Principal
+}
+
+func (w queryRewriter) Rewrite(ctx context.Context, query string) (string, error) {
+	res, err := w.task.Run(ctx, w.p, rewriteInput{Query: query})
+	if err != nil {
+		return "", err
+	}
+	if res.Status != gobellim.TaskCompleted {
+		return "", fmt.Errorf("knowledge rewrite: status %d", res.Status)
+	}
+	return res.Output.Query, nil
+}
+```
+
+Задача создаётся отдельно со своими `Instruction`, `Limits` и audit; рецепт
+только передаёт ей строку и проверяет ответ по `MaxQueryBytes`. Порт привязан к
+аутентифицированному `Principal`; если он меняется между запросами, создавайте
+порт на запрос. `HypotheticalGenerator` и `QueryDecomposer` реализуются так же.
+`ParentFetcher` обычно идёт в базу приложения, а не в модель.
 
 ### Инструмент для модели
 

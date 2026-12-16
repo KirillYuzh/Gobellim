@@ -11,11 +11,9 @@ const defaultRRFK = 60
 // Hybrid combines several retrievers with reciprocal rank fusion. Raw backend
 // scores are ignored; only each hit's rank in its retriever's list counts.
 func Hybrid(rrfK int, retrievers ...Retriever) (Retriever, error) {
-	if rrfK < 0 {
-		return nil, fmt.Errorf("%w: rrf k must not be negative", ErrInvalidConfig)
-	}
-	if rrfK == 0 {
-		rrfK = defaultRRFK
+	rrfK, err := resolveRRFK(rrfK)
+	if err != nil {
+		return nil, err
 	}
 	if len(retrievers) == 0 {
 		return nil, fmt.Errorf("%w: at least one retriever is required", ErrInvalidConfig)
@@ -44,22 +42,46 @@ func (h *hybridRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, error) 
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: context is required", ErrInvalidQuery)
 	}
-	fused := make(map[string]*fusedHit)
+	lists := make([][]Hit, 0, len(h.retrievers))
 	for _, r := range h.retrievers {
 		hits, err := r.Retrieve(ctx, q)
 		if err != nil {
 			return nil, fmt.Errorf("knowledge: hybrid: %w", err)
 		}
+		lists = append(lists, hits)
+	}
+	return fuseRRF(h.k, q, lists)
+}
+
+func resolveRRFK(rrfK int) (int, error) {
+	if rrfK < 0 {
+		return 0, fmt.Errorf("%w: rrf k must not be negative", ErrInvalidConfig)
+	}
+	if rrfK == 0 {
+		return defaultRRFK, nil
+	}
+	return rrfK, nil
+}
+
+// fuseRRF merges ranked hit lists with reciprocal rank fusion. Each list is
+// deduplicated by ChunkID before scoring, duplicate hits keep the worst
+// sensitivity, and every hit is validated against q.Principal.
+func fuseRRF(k int, q Query, lists [][]Hit) ([]Hit, error) {
+	fused := make(map[string]*fusedHit)
+	for _, hits := range lists {
 		seen := make(map[string]bool, len(hits))
 		for i, hit := range hits {
 			if err := validateHit(hit, q.Principal); err != nil {
 				return nil, err
 			}
 			if seen[hit.ChunkID] {
+				if cur, ok := fused[hit.ChunkID]; ok && cur != nil && hit.Sensitivity > cur.hit.Sensitivity {
+					cur.hit.Sensitivity = hit.Sensitivity
+				}
 				continue
 			}
 			seen[hit.ChunkID] = true
-			contrib := 1 / (float64(h.k) + float64(i+1))
+			contrib := 1 / (float64(k) + float64(i+1))
 			if cur, ok := fused[hit.ChunkID]; ok {
 				cur.score += contrib
 				if hit.Sensitivity > cur.hit.Sensitivity {
