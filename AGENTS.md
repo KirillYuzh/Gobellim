@@ -78,6 +78,13 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
   `TaskConfig.Egress` runs once on a completed answer and may refuse it with
   `ErrEgressDenied`; a refused answer is `TaskFailed` and `Out` is not returned.
   Do not add a path that returns `Out` before the hook runs.
+- `StreamingModel` is an optional extension of `Model`; `Run` still calls `Chat`
+  and only `Task.RunStream` consumes `Stream`. A partial tool call is never
+  assembled or executed: it needs a matching start/end before `StreamDone`, and
+  assembled calls still go through the Gate. `MaxOutputBytes` is enforced while
+  the stream accumulates; an error, truncation or callback error fails the run
+  with no handler call. `TaskConfig.InvalidJSONRetries` is the task policy for
+  invalid JSON repair (nil = one, 0 = off); adapters do not retry invalid JSON.
 - `WithApprovalKey` requires `WithClaimStore` (and `flow.WithSealer` requires
   `flow.WithStore`): a shared signing key with a per-process claim store lets one
   approval execute once per replica. Both `New`s reject that combination.
@@ -131,29 +138,35 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
   `sensitivity` applies to strings and `[]string`. `time.Time`, `[]byte`, maps,
   pointers and embedded structs without an explicit `json` name are rejected at
   `NewTask`.
-- `DESIGN.md` lists P2 work (detectors, HTTP approval handlers,
-  OpenTelemetry, quorum, compensation, editing approved arguments) that is not
-  implemented. Do not claim it exists. Record/replay and decision diff live in
-  `plugins/model/replay/`.
+- `DESIGN.md` lists remaining P2 work (sealed continuation, policy migrations,
+  quorum, compensation, `detect`, HTTP approval handlers, editing approved
+  arguments) that is not implemented. Do not claim it exists. Implemented P2
+  pieces are record/replay and decision diff in `plugins/model/replay/`, the
+  streaming port in `stream.go`, the live-eval sampler in `eval/live.go`,
+  OpenAI/Anthropic model adapters and the OTel audit sink.
 
 ## Layout
 
-| Path                      | What                                                                                                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `*.go`                    | the root `gobellim` package: `Engine`, `Task`, `Tool`, `Gate`, labels, handles, schema, audit          |
-| `flow/`                   | sequential workflow, approval card, `Suspension` the application stores, `Store` interface, `MemStore` |
-| `store/sql/`              | `database/sql` claims adapter with `Prune`                                                             |
-| `plugins/audit/langfuse/` | separate module: Langfuse audit sink (batched, dry-run)                                                |
-| `plugins/model/gigachat/` | separate module: GigaChat model adapter (OAuth, function calling)                                      |
-| `plugins/model/replay/`   | separate module: record/replay model adapter and Gate decision diff                                    |
-| `eval/`                   | deterministic development/CI scorers, experiment reports and diffs                                     |
-| `testkit/`                | fake model, authorizers, audit recorder                                                                |
-| `testkit/contract/`       | conformance checks for Model, ClaimStore and Sink ports                                                |
-| `tools/newplugin/`        | generator for new plugin modules under `plugins/<kind>/<name>`                                         |
-| `examples/app/`           | runnable HTTP example with mock data, GigaChat and approval flow                                       |
-| `examples/notebooks/`     | separate module: runnable notebook scenarios with mocks and GigaChat free tier                         |
-| `internal/importrules/`   | stdlib-only dependency, structure and documentation checks                                             |
-| `internal/docscheck/`     | documentation guard against retired API names                                                          |
-| `DESIGN.md`               | the specification                                                                                      |
-| `docs/`                   | how-to documentation                                                                                   |
-| `site/`                   | docs site                                                                                              |
+| Path                       | What                                                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `*.go`                     | the root `gobellim` package: `Engine`, `Task`, `Tool`, `Gate`, labels, handles, schema, audit          |
+| `flow/`                    | sequential workflow, approval card, `Suspension` the application stores, `Store` interface, `MemStore` |
+| `store/sql/`               | `database/sql` claims adapter with `Prune`                                                             |
+| `stream.go`                | optional `StreamingModel` port, `StreamUpdate` and stream assembly                                     |
+| `plugins/audit/langfuse/`  | separate module: Langfuse audit sink (batched, dry-run)                                                |
+| `plugins/audit/otel/`      | separate module: OTel audit sink with spans and metrics                                                |
+| `plugins/model/gigachat/`  | separate module: GigaChat model adapter (OAuth, function calling, streaming)                           |
+| `plugins/model/openai/`    | separate module: OpenAI-compatible model adapter (net/http, streaming)                                 |
+| `plugins/model/anthropic/` | separate module: Anthropic Messages model adapter (net/http, streaming)                                |
+| `plugins/model/replay/`    | separate module: record/replay model adapter and Gate decision diff                                    |
+| `eval/`                    | deterministic development/CI scorers, experiment reports and diffs                                     |
+| `testkit/`                 | fake model, authorizers, audit recorder                                                                |
+| `testkit/contract/`        | conformance checks for Model, StreamingModel, ClaimStore and Sink ports                                |
+| `tools/newplugin/`         | generator for new plugin modules under `plugins/<kind>/<name>`                                         |
+| `examples/app/`            | runnable HTTP example with mock data, GigaChat and approval flow                                       |
+| `examples/notebooks/`      | separate module: runnable notebook scenarios with mocks and GigaChat free tier                         |
+| `internal/importrules/`    | stdlib-only dependency, structure and documentation checks                                             |
+| `internal/docscheck/`      | documentation guard against retired API names                                                          |
+| `DESIGN.md`                | the specification                                                                                      |
+| `docs/`                    | how-to documentation and ADRs (`docs/adr/`)                                                            |
+| `site/`                    | docs site                                                                                              |

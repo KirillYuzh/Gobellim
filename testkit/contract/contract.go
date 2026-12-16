@@ -138,6 +138,136 @@ func checkResponse(t tester, label string, resp gobellim.Response) {
 	}
 }
 
+// CheckStreamingModel runs the shared conformance checks against the optional
+// gobellim.StreamingModel port.
+//
+// Checked properties:
+//   - Stream with an already-canceled context does not panic and yields an
+//     error;
+//   - Stream with a minimal non-empty request yields a sequence that ends in
+//     StreamDone with a known FinishReason and non-negative Usage;
+//   - every started tool call has a matching end, and a FinishToolCalls reply
+//     carries at least one tool call.
+//
+// Not checked: provider-specific chunk formats, incremental merging and
+// timeout policy. Those belong to the adapter's own tests.
+func CheckStreamingModel(t *testing.T, model gobellim.StreamingModel) {
+	t.Helper()
+	checkStreamingModel(stdTester{t}, model)
+}
+
+func checkStreamingModel(t tester, model gobellim.StreamingModel) {
+	t.Helper()
+	if model == nil {
+		t.Fatalf("contract: streaming model is nil")
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, panicked, err := collectStream(model, ctx, gobellim.Request{
+		Messages: []gobellim.Message{{Role: gobellim.RoleUser, Content: "ping"}},
+	})
+	if panicked != nil {
+		t.Errorf("contract: Stream with a canceled context panicked: %v", panicked)
+	} else if err == nil {
+		t.Errorf("contract: Stream with a canceled context yielded no error")
+	}
+
+	updates, panicked, err := collectStream(model, context.Background(), gobellim.Request{
+		Messages: []gobellim.Message{{Role: gobellim.RoleUser, Content: "ping"}},
+	})
+	if panicked != nil {
+		t.Errorf("contract: Stream with a minimal request panicked: %v", panicked)
+		return
+	}
+	if err != nil {
+		t.Errorf("contract: Stream with a minimal request failed: %v", err)
+		return
+	}
+	checkStreamUpdates(t, updates)
+}
+
+func collectStream(model gobellim.StreamingModel, ctx context.Context, req gobellim.Request) (updates []gobellim.StreamUpdate, panicked any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = r
+		}
+	}()
+	seq := model.Stream(ctx, req)
+	if seq == nil {
+		return nil, nil, fmt.Errorf("nil sequence")
+	}
+	for u, seqErr := range seq {
+		if seqErr != nil {
+			return updates, nil, seqErr
+		}
+		updates = append(updates, u)
+	}
+	return updates, nil, nil
+}
+
+func checkStreamUpdates(t tester, updates []gobellim.StreamUpdate) {
+	t.Helper()
+	if len(updates) == 0 {
+		t.Errorf("contract: stream yielded no updates")
+		return
+	}
+	seenDone := false
+	started := make(map[int]bool)
+	ended := make(map[int]bool)
+	for i, u := range updates {
+		if seenDone {
+			t.Errorf("contract: stream yielded %q after StreamDone", u.Kind)
+		}
+		switch u.Kind {
+		case gobellim.StreamTextDelta, gobellim.StreamUsage:
+		case gobellim.StreamToolCallStart:
+			if u.ToolCallIndex < 0 || u.ToolCallID == "" || u.ToolName == "" {
+				t.Errorf("contract: stream update %d: invalid tool call start %+v", i, u)
+				continue
+			}
+			if started[u.ToolCallIndex] {
+				t.Errorf("contract: stream update %d: duplicate tool call start %d", i, u.ToolCallIndex)
+			}
+			started[u.ToolCallIndex] = true
+		case gobellim.StreamToolCallArgs:
+			if !started[u.ToolCallIndex] || ended[u.ToolCallIndex] {
+				t.Errorf("contract: stream update %d: arguments outside tool call %d", i, u.ToolCallIndex)
+			}
+		case gobellim.StreamToolCallEnd:
+			if !started[u.ToolCallIndex] {
+				t.Errorf("contract: stream update %d: end for unstarted tool call %d", i, u.ToolCallIndex)
+			}
+			ended[u.ToolCallIndex] = true
+		case gobellim.StreamDone:
+			seenDone = true
+			switch u.FinishReason {
+			case gobellim.FinishStop, gobellim.FinishToolCalls, gobellim.FinishLength, gobellim.FinishOther:
+			default:
+				t.Errorf("contract: StreamDone FinishReason = %q", u.FinishReason)
+			}
+			if u.FinishReason == gobellim.FinishToolCalls && len(started) == 0 {
+				t.Errorf("contract: StreamDone has FinishToolCalls without tool calls")
+			}
+			usage := u.Usage
+			if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
+				t.Errorf("contract: StreamDone usage is negative: %+v", usage)
+			}
+		default:
+			t.Errorf("contract: stream update %d has unknown kind %q", i, u.Kind)
+		}
+	}
+	if !seenDone {
+		t.Errorf("contract: stream ended without StreamDone")
+	}
+	for idx := range started {
+		if !ended[idx] {
+			t.Errorf("contract: stream tool call %d has no matching end", idx)
+		}
+	}
+}
+
 // CheckClaimStore runs the shared conformance checks against stores from
 // newStore. newStore is called once per subtest and must return a fresh store,
 // so state cannot leak between subtests.

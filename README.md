@@ -211,6 +211,28 @@ The snippet above is the body of `Example` in [`example_test.go`](./example_test
 which `go test` compiles and runs, so a rename that breaks the quickstart breaks
 the build instead of the reader.
 
+## Streaming and retries
+
+If the model implements the optional `gobellim.StreamingModel`, call
+`Task.RunStream` to receive text deltas, tool-call boundaries and usage as they
+arrive. A non-streaming model is replayed as the same update sequence. Partial
+tool calls are never assembled or executed; completed calls still go through
+the Gate, and `MaxOutputBytes` interrupts the stream before it can grow past the
+budget.
+
+```go
+res, err := task.RunStream(ctx, p, in, func(u gobellim.StreamUpdate) error {
+	if u.Kind == gobellim.StreamTextDelta {
+		write(u.Text)
+	}
+	return nil
+})
+```
+
+Invalid JSON repair is configured on the task, not in the adapter:
+`TaskConfig.InvalidJSONRetries` is nil for the default one retry, zero to
+disable it, or a bounded positive count. Repairs emit `model.retried`.
+
 ## The Gate
 
 Every model-initiated call gets one decision: tenant binding, grounding, RBAC/ACL,
@@ -399,8 +421,15 @@ engine, err := gobellim.New(
 )
 ```
 
-`plugins/model/gigachat` is a model adapter: freemium OAuth and the
-`functions`/`function_call` mapping. Runnable scenarios live in
+`plugins/audit/otel` exports the same events as spans and metrics through the
+OpenTelemetry SDK; it never adds prompts, arguments or secrets to attributes.
+`eval.NewLive` sends an explicitly sampled, digest-only `Record` to a sink the
+application owns; production audit is unchanged.
+
+Model adapters are `plugins/model/gigachat` (freemium OAuth and the
+`functions`/`function_call` mapping), `plugins/model/openai`
+(OpenAI-compatible chat completions) and `plugins/model/anthropic` (Anthropic
+Messages). All three implement `StreamingModel`. Runnable scenarios live in
 [`examples/notebooks`](./examples/notebooks/README.md).
 
 ## Guarantees and non-goals
@@ -451,8 +480,12 @@ cd site && npm install && npm run dev
 - [`docs/README.md`](./docs/README.md) — the how-to guide.
 - [`examples/notebooks`](./examples/notebooks/README.md) — runnable scenarios,
   mocks and real GigaChat free-tier calls.
-- [`plugins/audit/langfuse`](./plugins/audit/langfuse) — audit sink.
-- [`plugins/model/gigachat`](./plugins/model/gigachat) — model adapter.
+- [`plugins/audit/langfuse`](./plugins/audit/langfuse) — Langfuse audit sink.
+- [`plugins/audit/otel`](./plugins/audit/otel) — OpenTelemetry audit sink.
+- [`plugins/model/gigachat`](./plugins/model/gigachat) — GigaChat model adapter.
+- [`plugins/model/openai`](./plugins/model/openai) — OpenAI-compatible model adapter.
+- [`plugins/model/anthropic`](./plugins/model/anthropic) — Anthropic model adapter.
+- [`docs/adr/0001-streaming.md`](./docs/adr/0001-streaming.md) — streaming port decision.
 
 ## Contributing
 

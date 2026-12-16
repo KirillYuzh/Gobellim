@@ -40,6 +40,22 @@ type TaskConfig struct {
 	// Limits tightens the engine budgets for this task. A zero field inherits
 	// the engine value.
 	Limits *Limits
+	// InvalidJSONRetries bounds how many times a reply that failed JSON/schema
+	// decoding is requested again in the same run. nil keeps the default of 1;
+	// 0 disables repair; a negative value is ErrInvalidConfig. A positive value
+	// is still bounded by Limits.MaxModelCalls.
+	InvalidJSONRetries *int
+}
+
+// defaultInvalidJSONRetries is one bounded repair attempt: a model that wrapped
+// JSON in a fence or added a sentence is a routine failure, not a failed run.
+const defaultInvalidJSONRetries = 1
+
+func (c TaskConfig) invalidJSONRetries() int {
+	if c.InvalidJSONRetries == nil {
+		return defaultInvalidJSONRetries
+	}
+	return *c.InvalidJSONRetries
 }
 
 // TaskStatus is the explicit outcome of a task run.
@@ -141,6 +157,9 @@ func NewTask[In, Out any](e *Engine, cfg TaskConfig) (*Task[In, Out], error) {
 	if cfg.Name == "" {
 		return nil, fmt.Errorf("%w: task name is required", ErrInvalidConfig)
 	}
+	if cfg.InvalidJSONRetries != nil && *cfg.InvalidJSONRetries < 0 {
+		return nil, fmt.Errorf("%w: InvalidJSONRetries must not be negative", ErrInvalidConfig)
+	}
 	in, err := schemaFor[In]()
 	if err != nil {
 		return nil, err
@@ -209,7 +228,20 @@ func validatePrincipalSources(s *structSchema) error {
 
 // Run executes the model loop. The model proposes; the Gate decides; the
 // application's tool code runs only after an Allow.
-func (t *Task[In, Out]) Run(ctx context.Context, p Principal, in In) (result TaskResult[Out], err error) {
+func (t *Task[In, Out]) Run(ctx context.Context, p Principal, in In) (TaskResult[Out], error) {
+	return t.runLoop(ctx, p, in, false, nil)
+}
+
+// RunStream executes the same model loop as Run and reports model updates to
+// emit in order. If the Engine's model implements StreamingModel the call is
+// streamed; otherwise the Chat reply is replayed as the same update sequence.
+// A partial tool call is never assembled or executed, and an error from emit
+// aborts the run.
+func (t *Task[In, Out]) RunStream(ctx context.Context, p Principal, in In, emit func(StreamUpdate) error) (TaskResult[Out], error) {
+	return t.runLoop(ctx, p, in, true, emit)
+}
+
+func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streaming bool, emit func(StreamUpdate) error) (result TaskResult[Out], err error) {
 	if err := p.Validate(); err != nil {
 		return result, err
 	}
@@ -229,7 +261,7 @@ func (t *Task[In, Out]) Run(ctx context.Context, p Principal, in In) (result Tas
 	}()
 
 	var toolCalls int
-	repaired := false
+	retries := 0
 	defer func() {
 		// A panic in a tool handler or in the model loop unwinds through this
 		// defer with err == nil, so without a recover it is audited as
@@ -308,9 +340,17 @@ func (t *Task[In, Out]) Run(ctx context.Context, p Principal, in In) (result Tas
 			return result, fmt.Errorf("%w: context is %d bytes, cap is %d", ErrBudget, n, t.limits.MaxContextBytes)
 		}
 		modelStart := t.engine.now()
-		resp, err := t.engine.model.Chat(runCtx, req)
+		var resp Response
+		if streaming {
+			resp, err = t.streamResponse(runCtx, req, emit)
+		} else {
+			resp, err = t.engine.model.Chat(runCtx, req)
+			if err != nil {
+				err = fmt.Errorf("gobellim: model: %w", err)
+			}
+		}
 		if err != nil {
-			return result, fmt.Errorf("gobellim: model: %w", err)
+			return result, err
 		}
 		result.ModelCalls++
 		result.Usage.PromptTokens += resp.Usage.PromptTokens
@@ -334,13 +374,12 @@ func (t *Task[In, Out]) Run(ctx context.Context, p Principal, in In) (result Tas
 				result.Output = out
 				return result, nil
 			}
-			// One bounded repair attempt. A model that wrapped JSON in a fence or
-			// added a sentence is a routine failure, not a reason to fail the run;
-			// a budget error is not repaired, because repeating it costs the same.
-			if repaired || !errors.Is(derr, ErrInvalidArgs) || call+1 >= t.limits.MaxModelCalls {
+			// A bounded repair policy from TaskConfig.InvalidJSONRetries; a budget
+			// error is not repaired, because repeating it costs the same.
+			if retries >= t.cfg.invalidJSONRetries() || !errors.Is(derr, ErrInvalidArgs) || call+1 >= t.limits.MaxModelCalls {
 				return result, derr
 			}
-			repaired = true
+			retries++
 			req.Messages = append(req.Messages, resp.Message, Message{Role: RoleUser, Content: repairInstruction})
 			t.engine.emit(auditCtx, Event{
 				Kind: EventModelRetried, RunID: runID, Task: t.cfg.Name,
