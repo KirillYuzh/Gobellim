@@ -142,6 +142,7 @@ gobellim/
   model/httpjson/       # отдельный модуль/пакет адаптера модели на net/http
   httpapproval/         # необязательные handlers одобрения/отказа на net/http
   otel/                 # необязательный экспорт телеметрии
+  plugins/mcp/client/   # MCP-клиент Streamable HTTP и обёртка инструментов
   store/sql/            # необязательный Store поверх database/sql
 ```
 

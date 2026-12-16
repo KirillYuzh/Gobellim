@@ -18,6 +18,7 @@
 | Продвинутые RAG-рецепты                    | [`knowledge.md`](knowledge.md#продвинутые-рецепты)                              |
 | История, рабочая и долгая память           | [`memory.md`](memory.md)                                                        |
 | HTTP-обработчики одобрения и отказа flow   | [`approval-http.md`](approval-http.md)                                          |
+| MCP-клиент и обёртка инструментов          | [`../plugins/mcp/client/README.md`](../plugins/mcp/client/README.md)            |
 | Audit, Langfuse, OpenTelemetry             | [Observability](#observability)                                                 |
 | Адаптеры моделей                           | [Модели](#модели)                                                               |
 
