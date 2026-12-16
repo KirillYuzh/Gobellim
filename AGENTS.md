@@ -162,6 +162,7 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 | `plugins/model/openai/`    | separate module: OpenAI-compatible model adapter (net/http, streaming)                                 |
 | `plugins/model/anthropic/` | separate module: Anthropic Messages model adapter (net/http, streaming)                                |
 | `plugins/model/replay/`    | separate module: record/replay model adapter and Gate decision diff                                    |
+| `plugins/mcp/client/`      | separate module: MCP Streamable HTTP client and MCP tool wrapper                                       |
 | `eval/`                    | deterministic development/CI scorers, experiment reports and diffs                                     |
 | `testkit/`                 | fake model, authorizers, audit recorder                                                                |
 | `testkit/contract/`        | conformance checks for Model, StreamingModel, ClaimStore and Sink ports                                |

@@ -13,7 +13,7 @@
 | Langfuse audit sink                                                | `plugins/audit/langfuse/`  | есть   |
 | Детерминированные eval-скоринги, live-сэмплер и сравнение прогонов | `eval/`                    | есть   |
 | Запись и воспроизведение ответов модели                            | `plugins/model/replay/`    | есть   |
-| Conformance-наборы портов                                          | `testkit/contract/`        | есть   |
+| Conformance-наборы портов и Tool                                   | `testkit/contract/`        | есть   |
 | Генератор скелета плагина                                          | `tools/newplugin/`         | есть   |
 | Веб-плейграунд: stream, tools, approval, flow, Gate, SSE           | `examples/web/`            | есть   |
 | Проверки направления импортов и документов                         | `internal/importrules/`    | есть   |
@@ -26,6 +26,7 @@
 | Продвинутые RAG-рецепты: Rewrite, HyDE, Decompose, ParentChild     | `knowledge/recipes.go`     | есть   |
 | Память: история/working/semantic, scope isolation, recall tool     | `memory/`                  | есть   |
 | HTTP-обработчики одобрения/отказа flow над серверным Store         | `httpapproval/`            | есть   |
+| MCP-клиент Streamable HTTP и обёртка инструментов в Tool           | `plugins/mcp/client/`      | есть   |
 
 Строки со статусом «есть» проверяет `TestFeatureMapPathsExist`: путь должен
 существовать относительно корня репозитория. Здесь перечислены только

@@ -2,7 +2,8 @@
 //
 // An adapter is not ready until it passes the matching check: CheckModel for
 // gobellim.Model, CheckClaimStore for gobellim.ClaimStore (flow.Store is the
-// same interface), and CheckSink for gobellim.Sink. The checks cover only
+// same interface), CheckSink for gobellim.Sink, and CheckTool for a
+// gobellim.Tool declaration. The checks cover only
 // behavior observable through the port; provider mapping, secret-free event
 // content, delivery and Close semantics stay with the adapter's own tests.
 package contract
@@ -450,6 +451,65 @@ func CheckSink(t *testing.T, sink gobellim.Sink) {
 	t.Helper()
 	checkSink(stdTester{t}, sink, checkSinkTimeout)
 }
+
+// CheckTool runs the shared conformance checks against tool.
+//
+// Checked properties: Name, Operation, Permission, Target for non-Compute and
+// Run are explicitly declared, and gobellim.NewTask accepts the tool.
+func CheckTool[Args, Result any](t *testing.T, tool gobellim.Tool[Args, Result]) {
+	t.Helper()
+	checkTool(stdTester{t}, tool)
+}
+
+func checkTool[Args, Result any](t tester, tool gobellim.Tool[Args, Result]) {
+	t.Helper()
+	if tool.Name == "" {
+		t.Errorf("contract: tool name is required")
+	}
+	if tool.Operation == gobellim.OperationUnknown || tool.Operation > gobellim.OperationCompute {
+		t.Errorf("contract: tool %s must declare a valid operation", tool.Name)
+	}
+	if tool.Permission == "" {
+		t.Errorf("contract: tool %s must declare an explicit permission", tool.Name)
+	}
+	if tool.Operation != gobellim.OperationCompute && tool.Target == nil {
+		t.Errorf("contract: tool %s requires a Target for a %s operation", tool.Name, tool.Operation)
+	}
+	if tool.Run == nil {
+		t.Errorf("contract: tool %s requires a Run handler", tool.Name)
+	}
+	engine, err := gobellim.New(
+		gobellim.WithModel(toolContractModel{}),
+		gobellim.WithAuthorizer(gobellim.AuthorizerFunc(func(context.Context, gobellim.Principal, string, gobellim.Resource) (bool, error) {
+			return true, nil
+		})),
+		gobellim.WithAudit(toolContractSink{}),
+	)
+	if err != nil {
+		t.Fatalf("contract: engine: %v", err)
+		return
+	}
+	if _, err := gobellim.NewTask[struct{}, struct{}](engine, gobellim.TaskConfig{
+		Name:        "contract",
+		Instruction: "contract",
+		Tools:       []gobellim.ToolDef{tool},
+	}); err != nil {
+		t.Errorf("contract: NewTask rejects tool %s: %v", tool.Name, err)
+	}
+}
+
+type toolContractModel struct{}
+
+func (toolContractModel) Chat(context.Context, gobellim.Request) (gobellim.Response, error) {
+	return gobellim.Response{
+		Message:      gobellim.Message{Role: gobellim.RoleAssistant},
+		FinishReason: gobellim.FinishStop,
+	}, nil
+}
+
+type toolContractSink struct{}
+
+func (toolContractSink) Emit(context.Context, gobellim.Event) {}
 
 func checkSink(t tester, sink gobellim.Sink, timeout time.Duration) {
 	t.Helper()

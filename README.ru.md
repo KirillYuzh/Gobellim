@@ -506,6 +506,7 @@ cd site && npm install && npm run dev
 - [`plugins/model/gigachat`](./plugins/model/gigachat) — GigaChat model adapter.
 - [`plugins/model/openai`](./plugins/model/openai) — OpenAI-compatible model adapter.
 - [`plugins/model/anthropic`](./plugins/model/anthropic) — Anthropic model adapter.
+- [`plugins/mcp/client`](./plugins/mcp/client) — MCP Streamable HTTP клиент и обёртка инструментов.
 - [`docs/adr/0001-streaming.md`](./docs/adr/0001-streaming.md) — решение по streaming.
 - [`docs/adr/0002-durable-flow.md`](./docs/adr/0002-durable-flow.md) — durable flow, lease/fencing и идемпотентность шага.
 
