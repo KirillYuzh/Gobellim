@@ -23,6 +23,7 @@
 | OpenAI-compatible model adapter                                    | `plugins/model/openai/`    | есть   |
 | Anthropic Messages model adapter                                   | `plugins/model/anthropic/` | есть   |
 | RAG-retrieval: Pipeline, Hybrid RRF, SearchTool, citations, audit  | `knowledge/`               | есть   |
+| Память: история/working/semantic, scope isolation, recall tool     | `memory/`                  | есть   |
 
 Строки со статусом «есть» проверяет `TestFeatureMapPathsExist`: путь должен
 существовать относительно корня репозитория. Здесь перечислены только
