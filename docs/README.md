@@ -17,6 +17,7 @@
 | Поиск по базе знаний, цитаты, pgvector     | [`knowledge.md`](knowledge.md)                                                  |
 | Продвинутые RAG-рецепты                    | [`knowledge.md`](knowledge.md#продвинутые-рецепты)                              |
 | История, рабочая и долгая память           | [`memory.md`](memory.md)                                                        |
+| HTTP-обработчики одобрения и отказа flow   | [`approval-http.md`](approval-http.md)                                          |
 | Audit, Langfuse, OpenTelemetry             | [Observability](#observability)                                                 |
 | Адаптеры моделей                           | [Модели](#модели)                                                               |
 
@@ -27,8 +28,8 @@ go get github.com/KirillYuzh/Gobellim
 ```
 
 Core не требует сторонних зависимостей. `flow`, `knowledge`, `memory`,
-`store/sql`, `eval` и `plugins/*` это опциональные пакеты или модули того же
-репозитория.
+`httpapproval`, `store/sql`, `eval` и `plugins/*` это опциональные пакеты или
+модули того же репозитория.
 
 ## Один безопасный вызов
 
