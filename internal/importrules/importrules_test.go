@@ -99,6 +99,8 @@ func classify(root, relDir string) pkgClass {
 		return pkgClass{kind: "optional", family: "knowledge"}
 	case rel == "memory" || strings.HasPrefix(rel, "memory/"):
 		return pkgClass{kind: "optional", family: "memory"}
+	case rel == "httpapproval" || strings.HasPrefix(rel, "httpapproval/"):
+		return pkgClass{kind: "optional", family: "httpapproval"}
 	case rel == "plugins" || strings.HasPrefix(rel, "plugins/"):
 		return pkgClass{kind: "optional", family: pluginFamily(root, rel)}
 	}
@@ -121,6 +123,7 @@ func TestRootDoesNotImportOptionalPackages(t *testing.T) {
 		module + "/eval",
 		module + "/knowledge",
 		module + "/memory",
+		module + "/httpapproval",
 	}
 
 	entries, err := os.ReadDir(root)
@@ -145,7 +148,7 @@ func TestRootDoesNotImportOptionalPackages(t *testing.T) {
 // flow. They must not import each other or test helpers.
 func TestOptionalRuntimePackagesDoNotImportEachOther(t *testing.T) {
 	root := filepath.Join("..", "..")
-	for _, subtree := range []string{"flow", "store/sql", "plugins", "eval", "knowledge", "memory"} {
+	for _, subtree := range []string{"flow", "store/sql", "plugins", "eval", "knowledge", "memory", "httpapproval"} {
 		dir := filepath.Join(root, filepath.FromSlash(subtree))
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			continue
@@ -180,6 +183,9 @@ func TestOptionalRuntimePackagesDoNotImportEachOther(t *testing.T) {
 						continue
 					}
 					if source.family == "store/sql" && target.family == "flow" {
+						continue
+					}
+					if source.family == "httpapproval" && target.family == "flow" {
 						continue
 					}
 					t.Errorf("%s imports optional runtime package %s (%s -> %s)", relFile, imp, source.family, target.family)

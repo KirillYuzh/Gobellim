@@ -2,7 +2,7 @@
 
 > **Рабочее название:** `gobellim` — небольшая Go-библиотека для безопасного добавления одного LLM use-case в существующий микросервис.
 >
-> **Статус:** design draft v0.2. Реализованы P0, P1 и часть P2: replay/diff, streaming-обновления `Task`, OpenAI-compatible и Anthropic адаптеры, OTel audit sink, live-eval сэмплер. Не реализованы sealed continuation, policy migrations, quorum, compensation, `detect`, `httpapproval` и `Edit` аргументов. Все показатели производительности — цели для проверки, а не измеренные результаты. API ниже описывает реализованную поверхность, кроме явно помеченных нереализованных частей.
+> **Статус:** design draft v0.2. Реализованы P0, P1 и часть P2: replay/diff, streaming-обновления `Task`, OpenAI-compatible и Anthropic адаптеры, OTel audit sink, live-eval сэмплер, HTTP-обработчики одобрений. Не реализованы sealed continuation, policy migrations, quorum, compensation, `detect` и `Edit` аргументов. Все показатели производительности — цели для проверки, а не измеренные результаты. API ниже описывает реализованную поверхность, кроме явно помеченных нереализованных частей.
 
 ## Кратко
 
@@ -140,7 +140,7 @@ gobellim/
   testkit/              # FakeModel, scripted tools, fake clock, malicious cases
   replay/               # replay policy decisions и diff
   model/httpjson/       # отдельный модуль/пакет адаптера модели на net/http
-  httpapproval/         # необязательные handlers на net/http
+  httpapproval/         # необязательные handlers одобрения/отказа на net/http
   otel/                 # необязательный экспорт телеметрии
   store/sql/            # необязательный Store поверх database/sql
 ```
@@ -776,7 +776,7 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 | P2        | Sealed continuation, replay/diff, policy migrations, quorum, compensation                                                    | Regression suite показывает decision diff и тестирует отказ при policy drift.                                                |
 | P2        | Model/HTTP adapters, OTel, streaming                                                                                         | Подключаются отдельно и не попадают в обязательные зависимости core.                                                         |
 
-P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat`, `plugins/model/openai`, `plugins/model/anthropic` (model adapters), `plugins/audit/langfuse`, `plugins/audit/otel` (audit sinks), `plugins/model/replay` (record/replay и сравнение Gate-решений), `eval/` (детерминированные скореры, live-сэмплер и сравнение прогонов), `examples/app/` (HTTP-пример с approval flow) и поток обновлений `Task` (`StreamingModel`, ADR 0001). P2 (sealed continuation, policy migrations, quorum, compensation, `detect`, `httpapproval`, `Edit` аргументов) — нет. P3 реализован: структурированные `Branch`/`Loop`/`Parallel`, durable `flow.RunStore` с lease/fencing и `Continue`, ключ идемпотентности шага и вложенный `Task` как инструмент (§8, §8.10, ADR 0002).
+P0 и P1 реализованы, кроме sealed continuation: токена нет, `Suspension` и `State` хранит приложение (§8.5). В `flow` также реализован Four-Eyes. Реализованы `plugins/model/gigachat`, `plugins/model/openai`, `plugins/model/anthropic` (model adapters), `plugins/audit/langfuse`, `plugins/audit/otel` (audit sinks), `plugins/model/replay` (record/replay и сравнение Gate-решений), `eval/` (детерминированные скореры, live-сэмплер и сравнение прогонов), `examples/web/` (HTTP-пример с approval flow), `knowledge/` (рецепты `Rewrite`/`HyDE`/`Decompose`/`ParentChild`), `httpapproval/` (`net/http` handlers одобрения/отказа) и поток обновлений `Task` (`StreamingModel`, ADR 0001). P2 (sealed continuation, policy migrations, quorum, compensation, `detect`, `Edit` аргументов) — нет. P3 реализован: структурированные `Branch`/`Loop`/`Parallel`, durable `flow.RunStore` с lease/fencing и `Continue`, ключ идемпотентности шага и вложенный `Task` как инструмент (§8, §8.10, ADR 0002).
 
 ### Демо
 

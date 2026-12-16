@@ -25,6 +25,7 @@
 | RAG-retrieval: Pipeline, Hybrid RRF, SearchTool, citations, audit  | `knowledge/`               | есть   |
 | Продвинутые RAG-рецепты: Rewrite, HyDE, Decompose, ParentChild     | `knowledge/recipes.go`     | есть   |
 | Память: история/working/semantic, scope isolation, recall tool     | `memory/`                  | есть   |
+| HTTP-обработчики одобрения/отказа flow над серверным Store         | `httpapproval/`            | есть   |
 
 Строки со статусом «есть» проверяет `TestFeatureMapPathsExist`: путь должен
 существовать относительно корня репозитория. Здесь перечислены только
