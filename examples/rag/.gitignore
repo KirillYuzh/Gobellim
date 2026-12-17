@@ -1,9 +1,0 @@
-.pgdata/
-.pglog
-.pgsock/
-data/
-models/
-third_party/
-frontend/node_modules/
-frontend/dist/
-rag
