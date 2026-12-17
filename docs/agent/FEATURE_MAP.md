@@ -16,6 +16,7 @@
 | Conformance-наборы портов и Tool                                                                                   | `testkit/contract/`          | есть   |
 | Генератор скелета плагина                                                                                          | `tools/newplugin/`           | есть   |
 | Веб-плейграунд: stream, tools, approval, flow, Gate, SSE                                                           | `examples/web/`              | есть   |
+| RAG-лаборатория: 31 техника на Rust Reference, веб-интерфейс                                                       | `examples/rag/`              | есть   |
 | Проверки направления импортов и документов                                                                         | `internal/importrules/`      | есть   |
 | Проверка документации на устаревшие имена API                                                                      | `internal/docscheck/`        | есть   |
 | StreamingModel и поток обновлений Task                                                                             | `stream.go`                  | есть   |

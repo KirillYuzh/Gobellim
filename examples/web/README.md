@@ -6,6 +6,17 @@
 
 ## Запуск
 
+Через Docker Compose из папки `examples/`:
+
+```sh
+cd examples
+docker compose up --build web
+```
+
+Откройте <http://localhost:8787>.
+
+Или локально:
+
 ```sh
 cd examples/web
 (cd frontend && npm install && npm run build)
