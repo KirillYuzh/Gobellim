@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	gobellim "github.com/KirillYuzh/Gobellim"
 )
 
 const (
@@ -257,6 +259,10 @@ func publicError(err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
+	case errors.Is(err, gobellim.ErrInvalidArgs):
+		return "модель вернула некорректный JSON"
+	case errors.Is(err, gobellim.ErrMaxSteps):
+		return "превышен лимит шагов"
 	default:
 		return "scenario failed"
 	}
