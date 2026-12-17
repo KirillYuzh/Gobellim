@@ -3,6 +3,9 @@
 .git
 .github
 .gocache
+.gomodcache
+.gotmp
+.bin
 .golangci.yml
 Makefile
 *.md
@@ -13,5 +16,15 @@ docs
 models
 **/node_modules
 node_modules
+**/dist
+**/.gocache
 **/.env
 .env
+
+# examples/rag local assets are prepared inside the image or on the host.
+examples/rag/.pgdata
+examples/rag/.pglog
+examples/rag/.pgsock
+examples/rag/data
+examples/rag/models
+examples/rag/third_party

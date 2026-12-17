@@ -52,6 +52,9 @@ backend
 ROADMAP.md
 tmp/
 
-# Local lab and its data; only examples/web is tracked under examples/
+# Local lab and its data; only examples/web and examples/rag source are tracked
 examples/*
 !examples/web/
+!examples/rag/
+!examples/README.md
+!examples/compose.yaml
