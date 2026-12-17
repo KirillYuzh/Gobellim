@@ -15,7 +15,7 @@ check-full: check lint vuln
 # walked explicitly. Formatting and lint are skipped when the tool is missing.
 verify:
 	@set -eu; \
-	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
+	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules -o -path ./examples/rag \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
 	fumpt="$(GOFUMPT)"; \
 	lint="$(GOLANGCI)"; \
 	if [ -x "$$fumpt" ] || command -v "$$fumpt" >/dev/null 2>&1; then fumpt_ok=1; else fumpt_ok=0; echo "verify: gofumpt not found, formatting check skipped"; fi; \
@@ -57,7 +57,7 @@ vuln:
 
 fmt:
 	@set -eu; \
-	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
+	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules -o -path ./examples/rag \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
 	for mod in $$mods; do \
 		dir=$$(dirname "$$mod"); \
 		( cd "$$dir" && $(GOFUMPT) -w . ); \
@@ -65,7 +65,7 @@ fmt:
 
 fmt-check:
 	@set -eu; \
-	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
+	mods=$$(find . \( -name .git -o -name .gocache -o -name node_modules -o -path ./examples/rag \) -prune -o -name go.mod -print | sed 's|^\./||' | sort); \
 	bad=0; \
 	for mod in $$mods; do \
 		dir=$$(dirname "$$mod"); \

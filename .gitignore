@@ -50,3 +50,8 @@ backend
 # .vscode/
 
 ROADMAP.md
+tmp/
+
+# Local lab and its data; only examples/web is tracked under examples/
+examples/*
+!examples/web/

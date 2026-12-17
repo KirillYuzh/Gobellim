@@ -1,9 +1,11 @@
 package importrules
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -126,6 +128,29 @@ type featureListing struct {
 	clean string
 }
 
+// gitIgnoredDirs returns directories that .gitignore excludes from the
+// repository. A temporary fixture without git metadata has none.
+func gitIgnoredDirs(root string, dirs []string) map[string]bool {
+	if len(dirs) == 0 {
+		return nil
+	}
+	cmd := exec.CommandContext(context.Background(), "git", "check-ignore", "--stdin")
+	cmd.Dir = root
+	cmd.Stdin = strings.NewReader(strings.Join(dirs, "\n") + "\n")
+	out, err := cmd.Output()
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	ignored := make(map[string]bool)
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			ignored[filepath.ToSlash(line)] = true
+		}
+	}
+	return ignored
+}
+
 // unlistedGoDirs returns every Go package directory that no row with status
 // «есть» covers. A directory row covers itself and its subpackages; a file row
 // covers the package directory containing it.
@@ -177,8 +202,17 @@ func unlistedGoDirs(root string) ([]string, error) {
 		return nil, err
 	}
 
+	candidates := make([]string, 0, len(dirs))
+	for dir := range dirs {
+		candidates = append(candidates, dir)
+	}
+	ignored := gitIgnoredDirs(root, candidates)
+
 	var unlisted []string
 	for dir := range dirs {
+		if ignored[dir] {
+			continue
+		}
 		covered := false
 		for _, l := range listed {
 			if l.isDir {
