@@ -144,7 +144,7 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
   in `plugins/model/replay/`, the streaming port in `stream.go`, the live-eval
   sampler in `eval/live.go`, OpenAI/Anthropic model adapters, the OTel audit
   sink, `detect/` guardrails, `httpapproval/` handlers, MCP in
-  `plugins/mcp/client/` and the advanced recipes in `knowledge/recipes.go`.
+  `plugins/mcp/client/` and the advanced recipes in `knowledge/`.
 
 ## Layout
 

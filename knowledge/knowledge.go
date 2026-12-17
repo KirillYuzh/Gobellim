@@ -61,6 +61,10 @@ type Query struct {
 	Collection string
 	TopK       int
 	Principal  gobellim.Principal
+	// Filter is an application-owned exact-match metadata filter. Recipes
+	// preserve it across internal queries; tenant isolation still comes from
+	// Principal.
+	Filter map[string]string
 }
 
 // Hit is one retrieved chunk.

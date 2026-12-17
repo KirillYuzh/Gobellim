@@ -5,15 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	gobellim "github.com/KirillYuzh/Gobellim"
 )
 
 const (
-	defaultTopK            = 5
-	maxTopK                = 50
-	defaultMaxContextBytes = 32 << 10
+	defaultTopK              = 5
+	maxTopK                  = 50
+	defaultMaxContextBytes   = 32 << 10
+	maxQueryFilterEntries    = 16
+	maxQueryFilterKeyBytes   = 128
+	maxQueryFilterValueBytes = 1024
 )
 
 // Pipeline enforces hit validation, filtering and the context budget, and
@@ -145,11 +149,14 @@ func (p *Pipeline) Retrieve(ctx context.Context, q Query) (Result, error) {
 	if q.Collection == "" {
 		return fail(fmt.Errorf("%w: collection is required", ErrInvalidQuery))
 	}
-	if q.Text == "" {
+	if strings.TrimSpace(q.Text) == "" {
 		return fail(fmt.Errorf("%w: query text is required", ErrInvalidQuery))
 	}
 	if err := q.Principal.Validate(); err != nil {
 		return fail(fmt.Errorf("%w: %w", ErrInvalidQuery, err))
+	}
+	if err := validatePipelineFilter(q.Filter); err != nil {
+		return fail(err)
 	}
 	topK := p.topK
 	if q.TopK != 0 {
@@ -179,7 +186,8 @@ func (p *Pipeline) Retrieve(ctx context.Context, q Query) (Result, error) {
 		visible = append(visible, h)
 	}
 	if p.reranker != nil {
-		reranked, err := p.reranker.Rerank(ctx, q.Text, append([]Hit(nil), visible...))
+		rerankInput := cloneHitsMetadata(visible)
+		reranked, err := p.reranker.Rerank(ctx, q.Text, rerankInput)
 		if err != nil {
 			return fail(fmt.Errorf("%w: %w", ErrRerank, err))
 		}
@@ -246,6 +254,24 @@ func (p *Pipeline) Retrieve(ctx context.Context, q Query) (Result, error) {
 		Context:   gobellim.Context{Blocks: blocks},
 		Citations: citations,
 	}, nil
+}
+
+func validatePipelineFilter(filter map[string]string) error {
+	if len(filter) > maxQueryFilterEntries {
+		return fmt.Errorf("%w: filter has %d entries, limit %d", ErrInvalidQuery, len(filter), maxQueryFilterEntries)
+	}
+	for key, value := range filter {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("%w: filter key is required", ErrInvalidQuery)
+		}
+		if len(key) > maxQueryFilterKeyBytes {
+			return fmt.Errorf("%w: filter key exceeds %d bytes", ErrInvalidQuery, maxQueryFilterKeyBytes)
+		}
+		if len(value) > maxQueryFilterValueBytes {
+			return fmt.Errorf("%w: filter value exceeds %d bytes", ErrInvalidQuery, maxQueryFilterValueBytes)
+		}
+	}
+	return nil
 }
 
 func digestText(text string) string {
