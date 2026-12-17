@@ -128,6 +128,30 @@ button[type="submit"]:disabled {
     cursor: default;
 }
 
+.suggestions ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.suggestions button {
+    border: 1px solid var(--tb-border, #d1d5db);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font: inherit;
+    font-size: 13px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.suggestions button:hover {
+    background: var(--tb-bg-tertiary, #f3f4f6);
+}
+
 .error {
     margin: 0;
     color: #b91c1c;

@@ -6,6 +6,7 @@ import {
   type Chunk,
   type Recipe,
 } from "./api";
+import { Suggestions } from "./Suggestions";
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : "Неизвестная ошибка";
@@ -41,10 +42,10 @@ export function App() {
     setError("");
   };
 
-  const submit = useCallback(
-    async (event: React.FormEvent) => {
-      event.preventDefault();
-      if (!recipe || !question.trim()) {
+  const runSearch = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!recipe || !trimmed) {
         setError("Введите вопрос");
         return;
       }
@@ -52,7 +53,7 @@ export function App() {
       setError("");
       setChunks(null);
       try {
-        const result = await searchChunks(recipe, question.trim(), topK);
+        const result = await searchChunks(recipe, trimmed, topK);
         setChunks(result);
       } catch (err: unknown) {
         setError(errorText(err));
@@ -60,8 +61,13 @@ export function App() {
         setLoading(false);
       }
     },
-    [recipe, question, topK],
+    [recipe, topK],
   );
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void runSearch(question);
+  };
 
   return (
     <div className="shell">
@@ -112,6 +118,15 @@ export function App() {
             </button>
           </div>
         </form>
+
+        {chunks === null && !loading ? (
+          <Suggestions
+            onSelect={(text) => {
+              setQuestion(text);
+              void runSearch(text);
+            }}
+          />
+        ) : null}
 
         {error ? <p className="error">{error}</p> : null}
 
