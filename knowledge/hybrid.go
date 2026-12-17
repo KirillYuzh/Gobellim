@@ -70,7 +70,8 @@ func fuseRRF(k int, q Query, lists [][]Hit) ([]Hit, error) {
 	fused := make(map[string]*fusedHit)
 	for _, hits := range lists {
 		seen := make(map[string]bool, len(hits))
-		for i, hit := range hits {
+		rank := 0
+		for _, hit := range hits {
 			if err := validateHit(hit, q.Principal); err != nil {
 				return nil, err
 			}
@@ -81,7 +82,8 @@ func fuseRRF(k int, q Query, lists [][]Hit) ([]Hit, error) {
 				continue
 			}
 			seen[hit.ChunkID] = true
-			contrib := 1 / (float64(k) + float64(i+1))
+			rank++
+			contrib := 1 / (float64(k) + float64(rank))
 			if cur, ok := fused[hit.ChunkID]; ok {
 				cur.score += contrib
 				if hit.Sensitivity > cur.hit.Sensitivity {

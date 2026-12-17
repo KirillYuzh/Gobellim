@@ -263,11 +263,19 @@ type AnswerInput struct {
 }
 ```
 
+`Query.Filter` это точное совпадение по metadata, его задаёт приложение.
+`Pipeline` проверяет не более 16 записей, ключ до 128 байт и значение до
+1024 байт, затем передаёт фильтр ретриверу без изменений. Рецепты переносят
+`Filter` во все внутренние запросы вместе с `Collection` и `Principal`. Это не
+ACL: изоляция tenant по-прежнему проверяется по `Principal` и `Hit.TenantID`.
+
 ### Гибридный поиск
 
 `Hybrid` объединяет несколько ретриверов через reciprocal rank fusion. Сырые
-оценки backend игнорируются, считаются только позиции в списках. `rrfK = 0`
-берёт значение 60; отрицательное значение даёт `ErrInvalidConfig`.
+оценки backend игнорируются, считаются только позиции в списках. Дубликат
+`ChunkID` внутри одного списка занимает одну позицию и учитывается один раз,
+худшая sensitivity дубликата сохраняется. `rrfK = 0` берёт значение 60;
+отрицательное значение даёт `ErrInvalidConfig`.
 
 ```go
 fused, err := knowledge.Hybrid(60, pgRetriever, keywordRetriever)
@@ -322,6 +330,69 @@ sensitivity дубликата.
 детей и никогда не понижается. Отсутствующий, неизвестный или повторный родитель
 это `ErrInvalidQuery`; превышение `MaxParents` (до вызова) или суммарного
 размера текста родителей `MaxParentBytes` это `ErrBudget`.
+
+### Расширенные рецепты
+
+`MultiQuery`, `SelfQuery`, `Route`, `Compress`, `AutoMerge`, `Iterative`,
+`Corrective`, `Graph` и `Hopfield` собираются поверх того же `Retriever`.
+Порты реализует приложение через отдельный ограниченный `Task` или хранилище;
+рецепт не вызывает модель сам и не делает скрытых запросов.
+
+| Порт                        | Метод                                                     | Назначение                                      |
+| --------------------------- | --------------------------------------------------------- | ----------------------------------------------- |
+| `knowledge.QueryExpander`   | `Expand(ctx, query) ([]string, error)`                    | расширить запрос вариантами                     |
+| `knowledge.QueryPlanner`    | `Plan(ctx, query) (QueryPlan, error)`                     | уточнить текст и metadata-фильтр                |
+| `knowledge.QueryRouter`     | `Route(ctx, query) (string, error)`                       | выбрать маршрут поиска                          |
+| `knowledge.Compressor`      | `Compress(ctx, query, hits) ([]Hit, error)`               | сжать или отфильтровать текст хитов             |
+| `knowledge.FollowupPlanner` | `NextQuery(ctx, query, hits) (string, bool, error)`       | решить, нужен ли следующий раунд, и дать запрос |
+| `knowledge.HitGrader`       | `Grade(ctx, query, hits) ([]string, error)`               | выбрать ID релевантных хитов                    |
+| `knowledge.GraphExpander`   | `Expand(ctx, query, seeds) ([]Hit, error)`                | достать связанные хиты по seed-хитам            |
+| `knowledge.VectorEmbedder`  | `Embed(ctx, text) ([]float32, error)`                     | получить вектор текста                          |
+| `knowledge.ResidualQueryer` | `QueryFromResidual(ctx, query, residual) (string, error)` | построить запрос по невязке сети Хопфилда       |
+
+| Рецепт                      | Конфиг             | Параметры и значения по умолчанию                                                                                                                                                     |
+| --------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.MultiQuery(cfg)` | `MultiQueryConfig` | `Retriever`, `Expander`, `RRFK=60`, `MaxQueries=4`, `MaxQueryBytes=2048`, `KeepOriginal`. `MaxQueries` считает уникальные запросы к `Retriever`, включая исходный при `KeepOriginal`. |
+| `knowledge.SelfQuery(cfg)`  | `SelfQueryConfig`  | `Retriever`, `Planner`, `AllowedFilters`, `MaxQueryBytes=2048`, `MaxFilterEntries=8`, `MaxFilterValueBytes=1024`.                                                                     |
+| `knowledge.Route(cfg)`      | `RouteConfig`      | `Routes`, `Router`, `Default`, `MaxQueryBytes=2048`.                                                                                                                                  |
+| `knowledge.Compress(cfg)`   | `CompressConfig`   | `Retriever`, `Compressor`, `MaxHits=50`, `MaxContextBytes=32 KiB`.                                                                                                                    |
+| `knowledge.AutoMerge(cfg)`  | `AutoMergeConfig`  | `Retriever`, `Fetcher`, `MinChildren=2`, `MaxParents=8`, `MaxParentBytes=32 KiB`.                                                                                                     |
+| `knowledge.Iterative(cfg)`  | `IterativeConfig`  | `Retriever`, `Planner`, `MaxHops=3`, `RRFK=60`, `MaxQueryBytes=2048`.                                                                                                                 |
+| `knowledge.Corrective(cfg)` | `CorrectiveConfig` | `Retriever`, `Grader`, `Rewriter`, `Fallback`, `MinRelevant=1`, `MaxRetries=1`, `MaxQueryBytes=2048`.                                                                                 |
+| `knowledge.Graph(cfg)`      | `GraphConfig`      | `Retriever`, `Expander`, `RRFK=60`, `MaxExpanded=32`, `MaxQueryBytes=2048`.                                                                                                           |
+| `knowledge.Hopfield(cfg)`   | `HopfieldConfig`   | `Retriever`, `Embedder`, `ResidualQueryer`, `MaxHops=2`, `RRFK=60`, `ResidualThreshold=0.25`, `Beta=8.0`, `MaxQueryBytes=2048`.                                                       |
+
+`MultiQuery` дедуплицирует сгенерированные строки до вызовов, но до проверки
+лимита принимает не более 1024 сгенерированных строк. `SelfQuery` разрешает
+planner только добавить фильтр из `AllowedFilters`: изменить или удалить фильтр
+приложения нельзя, коллизия ключа это `ErrInvalidQuery`. `Route` ищет имя
+маршрута только точным сравнением; неизвестный маршрут без `Default` это
+`ErrInvalidQuery`. `Compress` отбрасывает `Secret` до вызова порта и принимает
+из ответа только `ChunkID` и `Text`: остальные поля берутся из исходного хита.
+`AutoMerge` подставляет родителя, когда набралось `MinChildren` детей с одним
+`ParentID`, и поднимает sensitivity родителя до худшей sensitivity детей.
+
+`Iterative` это цикл multi-hop retrieval (он же FLARE-style: planner получает
+накопленный контекст и решает, нужен ли добор), `Corrective` это CRAG/Self-RAG
+цикл: grader возвращает ID релевантных хитов, при нехватке `Rewriter`
+переписывает запрос, после лимита используется `Fallback` или последние
+принятые хиты. Повтор уже выданного запроса или неизвестный ID от grader это
+`ErrInvalidQuery`.
+
+`Graph` получает seed-хиты, передаёт их `GraphExpander` и объединяет seed и
+расширение через RRF. `Hopfield` считает по top-k ассоциативный вектор
+`softmax(Beta * dot(query, hit))`, затем относительную невязку
+`||query - assoc|| / ||query||`; если она выше `ResidualThreshold`,
+`ResidualQueryer` строит следующий запрос по невязке, и так до `MaxHops`
+доборов, после чего списки объединяются RRF. Векторы запроса и хитов должны
+быть непустыми, конечными и одной размерности.
+
+Порты получают копии `Metadata` (и `Compressor`, `Planner`, `Grader`,
+`Expander`, `Reranker` не могут менять исходные хиты). В `Graph`, `Hopfield`,
+`Iterative` и `Corrective` ID чанка, хоть раз пришедший с `sensitivity=secret`,
+запоминается на весь вызов и никогда не возвращается, даже если на следующем
+шаге тот же ID пришёл как `public`. `Secret` хиты не передаются в порты и в
+`VectorEmbedder`.
 
 Пример порта поверх отдельного `Task`:
 
