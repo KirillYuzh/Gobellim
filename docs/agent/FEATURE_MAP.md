@@ -15,8 +15,8 @@
 | Запись и воспроизведение ответов модели                                                                            | `plugins/model/replay/`      | есть   |
 | Conformance-наборы портов и Tool                                                                                   | `testkit/contract/`          | есть   |
 | Генератор скелета плагина                                                                                          | `tools/newplugin/`           | есть   |
-| Веб-плейграунд: stream, tools, approval, flow, Gate, SSE                                                           | `examples/web/`              | есть   |
-| RAG-лаборатория: 31 техника на Rust Reference, веб-интерфейс                                                       | `examples/rag/`              | есть   |
+| Веб-плейграунд: stream, tools, approval, flow, Gate, SSE                                                           | `examples/web/`              | локально |
+| RAG-лаборатория: 31 техника на Rust Reference, веб-интерфейс                                                       | `examples/rag/`              | локально |
 | Проверки направления импортов и документов                                                                         | `internal/importrules/`      | есть   |
 | Проверка документации на устаревшие имена API                                                                      | `internal/docscheck/`        | есть   |
 | StreamingModel и поток обновлений Task                                                                             | `stream.go`                  | есть   |
@@ -32,5 +32,7 @@
 | MCP-клиент Streamable HTTP и обёртка инструментов в Tool                                                           | `plugins/mcp/client/`        | есть   |
 
 Строки со статусом «есть» проверяет `TestFeatureMapPathsExist`: путь должен
-существовать относительно корня репозитория. Здесь перечислены только
-принятые компоненты; будущие возможности из `ROADMAP.md` в таблицу не входят.
+существовать относительно корня репозитория. Статус «локально» — компонент
+лежит в gitignored-каталоге `examples/` и в CI отсутствует. Здесь перечислены
+только принятые компоненты; будущие возможности из `ROADMAP.md` в таблицу не
+входят.

@@ -1,6 +1,7 @@
 package gobellim
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -40,6 +41,10 @@ func TestDocumentedTagsParse(t *testing.T) {
 			return nil
 		})
 		if err != nil {
+			// examples/ is local-only and not tracked in git.
+			if errors.Is(err, fs.ErrNotExist) && dir == "examples" {
+				continue
+			}
 			t.Fatalf("walk %s: %v", dir, err)
 		}
 	}
