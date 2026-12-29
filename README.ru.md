@@ -252,8 +252,9 @@ out, err := wf.Resume(ctx, approver, *res.Suspension, res.State, flow.VerdictApp
 
 - [`DESIGN.md`](./DESIGN.md): спецификация.
 - [`docs/README.md`](./docs/README.md): концепции, руководства и справочник.
-- [`examples/`](./examples/README.md): локальный Docker Compose-плейграунд и
-  RAG-лаборатория (не входит в git).
+- [Production: развёртывание и интеграция](./docs/guides/production.md):
+  топология, проводка, одобрения, режимы отказа и обновление.
+- `examples/`: локальный Docker Compose-плейграунд и RAG-лаборатория (не входит в git).
 - Адаптеры моделей: [`plugins/model/gigachat`](./plugins/model/gigachat),
   [`plugins/model/openai`](./plugins/model/openai),
   [`plugins/model/anthropic`](./plugins/model/anthropic).

@@ -181,6 +181,7 @@ task, err := gobellim.NewTask[TicketInput, TriageOutput](engine, gobellim.TaskCo
 - [Одобрение одного действия](guides/approvals.md)
 - [Многошаговые workflow](guides/flows.md)
 - [HTTP-обработчики одобрения](guides/approval-http.md)
+- [Production: развёртывание и интеграция](guides/production.md)
 - [Knowledge и RAG](guides/knowledge.md)
 - [Memory](guides/memory.md)
 - [Детекторы и guardrails](guides/guardrails.md)

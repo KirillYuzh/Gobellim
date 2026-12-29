@@ -250,8 +250,9 @@ Not guaranteed:
 
 - [`DESIGN.md`](./DESIGN.md): the specification.
 - [`docs/README.md`](./docs/README.md): concepts, guides and reference.
-- [`examples/`](./examples/README.md): local Docker Compose playground and RAG
-  lab (not tracked in git).
+- [Production guide](./docs/guides/production.md): topology, wiring, approvals,
+  failure modes and upgrade notes.
+- `examples/`: local Docker Compose playground and RAG lab (not tracked in git).
 - Model adapters: [`plugins/model/gigachat`](./plugins/model/gigachat),
   [`plugins/model/openai`](./plugins/model/openai),
   [`plugins/model/anthropic`](./plugins/model/anthropic).
