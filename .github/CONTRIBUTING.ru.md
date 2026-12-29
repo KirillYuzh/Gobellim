@@ -30,32 +30,33 @@ Gobellim — Go-библиотека для вызовов LLM за путём �
 Требования:
 
 - Go 1.24 или новее.
-- `gofumpt` и `golangci-lint` для локального гейта. `make check` печатает команду
-  установки, если чего-то не хватает.
+- `gofumpt` и `golangci-lint` для локального гейта (`make verify`; Makefile
+  использует fallback на `.bin/`).
 
 ## Локальные проверки
 
 Запустите перед pull request:
 
 ```sh
-make fmt      # gofumpt
-make check    # build, vet, test, ort vet, lint, docs links
+make fmt      # gofumpt по всем модулям
+make verify   # формат, build, vet, test (-race) и lint по всем модулям
 ```
 
-`make check` покрывает ядро и опциональные модули (`mcp`, `webfetch`, `flow`,
-`eval`, `kittest`, `cmd`, `demo`, `scripts`). `make test` и `make lint` запускают
-только соответствующие части.
+`make verify` обходит каждый `go.mod` репозитория: корневой модуль с
+опциональными пакетами (`flow`, `knowledge`, `memory`, `detect`, `httpapproval`,
+`eval`, `store/sql`, `testkit`) и каждый модуль плагинов в `plugins/*`.
+`make check` — более быстрый гейт только для ядра (формат, build, vet, test).
 
-CI также запускает race detector по всем модулям и type-check `-tags ort`. В
-`make check` их нет.
+CI запускает `make verify`, включая race detector и golangci-lint.
 
 ## Тесты и документация
 
 - Тесты используют только стандартную библиотеку.
-- `docs/` — спецификация. Если код и документация расходятся, исправьте и то и
-  другое в одном изменении.
-- Экспортируемый API в публикуемых пакетах требует godoc-комментария; это
-  проверяет `internal/apidoc`.
+- `DESIGN.md` — спецификация, `docs/` — how-to. Если код и документация
+  расходятся, исправьте и то и другое в одном изменении.
+- Экспортируемый API в публикуемых пакетах требует godoc-комментария.
+- Security-проверки живут в `SECURITY.md`, `internal/importrules` и
+  `internal/docscheck`; сохраняйте их зелёными через `make verify`.
 
 ## Жизненный цикл pull request
 

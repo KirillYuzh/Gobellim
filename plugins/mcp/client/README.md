@@ -21,7 +21,10 @@ Streamable HTTP (JSON-RPC 2.0) и обёртка MCP-инструментов в
   `ErrInvalidResponse` / `ErrBudget`).
 - Обёртка: `NewTool[Args, Result](ToolConfig[Args, Result])`. Приложение явно
   задаёт `Operation`, `Permission` и `Target` (обязателен для всего, кроме
-  `Compute`), опционально `Description` и `Decode`. `Operation` никогда не
+  `Compute`), опционально `Description` и `Decode`. Имя и описание сервера
+  ограничены по длине и управляющим символам. Схему аргументов для модели
+  по-прежнему задаёт Go-тип `Args`; `Tool.InputSchema` из `tools/list`
+  проверяется на размер/объектность, но в prompt не подставляется. `Operation` никогда не
   выводится из `Tool.Annotations`: аннотации сервера считаются недоверенной
   подсказкой и не участвуют в policy. `Run` маршалит аргументы, вызывает
   `CallTool` через обычный `Gate`, `isError` превращается в ошибку без текста
