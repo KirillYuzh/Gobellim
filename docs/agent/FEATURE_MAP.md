@@ -7,7 +7,7 @@
 | Ветвления, ограниченные циклы и параллельные ветви flow                                                            | `flow/`                      | есть     |
 | Durable flow: RunStore с lease/fencing и Continue                                                                  | `flow/`                      | есть     |
 | Вложенный Task как инструмент (субагент)                                                                           | `subagent.go`                | есть     |
-| SQL-адаптер одноразовых nonce                                                                                      | `store/sql/`                 | есть     |
+| SQL-адаптеры: одноразовые nonce и durable RunStore с lease/fencing                                                 | `store/sql/`                 | есть     |
 | Тестовые двойники: модель, authorizer, audit                                                                       | `testkit/`                   | есть     |
 | GigaChat model adapter                                                                                             | `plugins/model/gigachat/`    | есть     |
 | Langfuse audit sink                                                                                                | `plugins/audit/langfuse/`    | есть     |

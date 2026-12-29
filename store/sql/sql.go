@@ -1,6 +1,8 @@
-// Package sqlstore is a database/sql implementation of flow.Store. It does not
-// start a database, import a driver or manage a schema: the claims table is the
-// application's migration, so the statement is part of its schema history.
+// Package sqlstore is a database/sql implementation of flow.Store and
+// flow.RunStore. It does not start a database, import a driver or manage a
+// schema: the claims and runs tables are the application's migrations, so the
+// statements are part of its schema history. RunStore and its runs table schema
+// are documented in README.md.
 //
 // PostgreSQL:
 //

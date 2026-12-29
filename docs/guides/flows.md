@@ -193,6 +193,42 @@ type RunStore interface {
 или чужим lease отклоняется `ErrLeaseLost`. `MemRunStore` подходит для тестов и
 одной реплики.
 
+### SQL-хранилище чекпоинтов
+
+Для нескольких реплик используйте `store/sql.RunStore` поверх общего `*sql.DB`.
+Таблицу `gobellim_runs` держите в миграциях приложения: адаптер не поднимает БД
+и не создаёт схем.
+
+```sql
+CREATE TABLE gobellim_runs (
+    run_id      TEXT PRIMARY KEY,
+    fence       BIGINT NOT NULL,
+    lease_until TIMESTAMPTZ,
+    record      JSONB,
+    updated_at  TIMESTAMPTZ NOT NULL
+);
+```
+
+```go
+runs, err := sqlstore.NewRunStore(db, sqlstore.RunPlaceholder(func(i int) string {
+    return fmt.Sprintf("$%d", i) // PostgreSQL; SQLite использует "?" по умолчанию
+}))
+if err != nil {
+    return err
+}
+wf, err := flow.FromEngine[RefundCase](engine, "refund",
+    flow.WithRunStore(runs, 30*time.Second),
+)
+```
+
+`Acquire` выполняет один `INSERT ... ON CONFLICT DO UPDATE ... WHERE ...
+RETURNING` (PostgreSQL 9.5+, SQLite 3.35+). `Save` пишет запись только при
+совпадающем `fence`, неистёкшем lease и точном совпадении `lease_until` с
+`ExpiresAt`; время хранится с точностью до микросекунд. MySQL не
+поддерживается: в нём нет `RETURNING` и другой синтаксис upsert. Схема для
+PostgreSQL и SQLite, проводка claim-store и ограничения — в
+[README store/sql](../../store/sql/README.md).
+
 `Resume` берёт lease до `Claim` и внешних эффектов. Два конкурентных `Resume`
 одного запуска: один побеждает, второй получает `ErrRunBusy` или `ErrReplay`.
 После успешного `Claim` и до шагов после одобрения сохраняется запись
