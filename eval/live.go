@@ -98,6 +98,22 @@ type Record struct {
 // the run-level event when one is present. Decision is the strongest gate
 // decision observed (Deny over Escalate over Allow); when GateCalls is zero the
 // zero value is Deny and carries no meaning.
+// eventCarriesLabel reports whether an event's Integrity and Sensitivity are
+// meaningful. Task started events and tool-completed events carry the zero
+// levels because they are not labelled, so folding them in would mark every
+// trace Untrusted/Public.
+func eventCarriesLabel(e gobellim.Event) bool {
+	if e.Tool != "" || validGateKind(e.Kind) || e.Action != "" {
+		return true
+	}
+	switch e.Kind {
+	case gobellim.EventModelCompleted, gobellim.EventTaskCompleted, gobellim.EventTaskFailed, gobellim.EventTaskSuspended:
+		return true
+	default:
+		return false
+	}
+}
+
 func RecordFromTrace(runID string, t Trace) Record {
 	var r Record
 	r.RunID = runID
@@ -167,7 +183,7 @@ func RecordFromTrace(runID string, t Trace) Record {
 			}
 		}
 
-		if e.Tool != "" || validGateKind(e.Kind) {
+		if eventCarriesLabel(e) {
 			anyLabel = true
 			// Integrity only worsens: keep the least trusted level. An unknown
 			// value above Trusted is treated as the weakest level, never as Trusted.

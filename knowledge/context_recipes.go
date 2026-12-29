@@ -64,17 +64,27 @@ func (c *compressRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, error
 	if err != nil {
 		return nil, fmt.Errorf("knowledge: compress: %w", err)
 	}
-	visible := make([]Hit, 0, len(hits))
+	worstByID := make(map[string]Sensitivity, len(hits))
 	for _, h := range hits {
 		if err := validateHit(h, q.Principal); err != nil {
 			return nil, err
 		}
+		if h.Sensitivity > worstByID[h.ChunkID] {
+			worstByID[h.ChunkID] = h.Sensitivity
+		}
+	}
+	visible := make([]Hit, 0, len(hits))
+	for _, h := range hits {
 		// Secret hits are dropped here and never reach the Compressor or the
-		// result.
-		if h.Sensitivity == Secret {
+		// result, including a non-secret duplicate under the same ChunkID.
+		if worstByID[h.ChunkID] == Secret {
 			continue
 		}
-		visible = append(visible, cloneHitMetadata(h))
+		h = cloneHitMetadata(h)
+		if h.Sensitivity < worstByID[h.ChunkID] {
+			h.Sensitivity = worstByID[h.ChunkID]
+		}
+		visible = append(visible, h)
 	}
 	if len(visible) == 0 {
 		return []Hit{}, nil

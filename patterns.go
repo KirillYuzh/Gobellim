@@ -25,7 +25,7 @@ type patternDetector struct {
 
 var (
 	emailRE = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	ibanRE  = regexp.MustCompile(`\b[A-Z]{2}[0-9]{2}[A-Z0-9]{10,30}\b`)
+	ibanRE  = regexp.MustCompile(`(?i)\b[A-Z]{2}[0-9]{2}[A-Z0-9]{10,30}\b`)
 	cardRE  = regexp.MustCompile(`\b(?:[0-9][ \-]?){12,18}[0-9]\b`)
 	snilsRE = regexp.MustCompile(`\b[0-9]{3}-[0-9]{3}-[0-9]{3}[ \-][0-9]{2}\b`)
 	ogrnRE  = regexp.MustCompile(`\b(?:[0-9]{13}|[0-9]{15})\b`)
@@ -48,6 +48,10 @@ type patternMatch struct{ start, end int }
 // maskPatterns replaces every detected value with its handle. The original stays in
 // the handle set, so the model can reference it and the answer can be restored.
 func maskPatterns(s string, l Label, hs *handleSet) string {
+	return maskPatternsWith(s, l, hs, false)
+}
+
+func maskPatternsWith(s string, l Label, hs *handleSet, fromInput bool) string {
 	if s == "" {
 		return s
 	}
@@ -60,7 +64,7 @@ func maskPatterns(s string, l Label, hs *handleSet) string {
 	pos := 0
 	for _, m := range matches {
 		b.WriteString(s[pos:m.start])
-		b.WriteString(hs.put(s[m.start:m.end], l))
+		b.WriteString(hs.putWith(s[m.start:m.end], l, fromInput))
 		pos = m.end
 	}
 	b.WriteString(s[pos:])

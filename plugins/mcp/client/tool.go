@@ -42,8 +42,8 @@ func NewTool[Args, Result any](cfg ToolConfig[Args, Result]) (gobellim.Tool[Args
 	if cfg.Client == nil {
 		return zero, fmt.Errorf("%w: client is required", ErrInvalidConfig)
 	}
-	if strings.TrimSpace(cfg.Tool.Name) == "" {
-		return zero, fmt.Errorf("%w: tool name is required", ErrInvalidConfig)
+	if err := validateToolText(cfg.Tool.Name, cfg.Tool.Description); err != nil {
+		return zero, err
 	}
 	if int64(len(bytes.TrimSpace(cfg.Tool.InputSchema))) > cfg.Client.cfg.MaxSchemaBytes {
 		return zero, fmt.Errorf("%w: tool schema exceeds %d bytes", ErrBudget, cfg.Client.cfg.MaxSchemaBytes)
@@ -72,6 +72,9 @@ func NewTool[Args, Result any](cfg ToolConfig[Args, Result]) (gobellim.Tool[Args
 	description := cfg.Description
 	if description == "" {
 		description = cfg.Tool.Description
+	}
+	if err := validateToolText(cfg.Tool.Name, description); err != nil {
+		return zero, err
 	}
 	name := cfg.Tool.Name
 	permission := strings.TrimSpace(cfg.Permission)

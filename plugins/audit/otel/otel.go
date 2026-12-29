@@ -308,6 +308,11 @@ func normalizeConfig(cfg Config) (Config, *url.URL, error) {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: cfg.ExportTimeout}
 	}
+	client := *cfg.HTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	cfg.HTTPClient = &client
 	return cfg, u, nil
 }
 
@@ -449,6 +454,9 @@ func (s *Sink) Emit(_ context.Context, e gobellim.Event) {
 // down the providers. It is safe to call more than once; a second call returns
 // the first shutdown result once it has completed.
 func (s *Sink) Close(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("otel: nil context")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -833,7 +841,7 @@ func safeRuleID(value string) string {
 		"business-validate", "compute", "read", "write", "write-untrusted", "send",
 		"send-derived", "send-untrusted", "delete", "delete-untrusted",
 		"unknown-operation", "approved", "approval-forged", "approval-drift",
-		"unknown-tool", "invalid-args", "batch-suspended":
+		"approval-expired", "approval-replay", "unknown-tool", "invalid-args", "batch-suspended":
 		return value
 	default:
 		return "other"
