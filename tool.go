@@ -152,7 +152,13 @@ func (t Tool[A, R]) prepare(_ context.Context, p Principal, raw json.RawMessage,
 		return prepared{}, err
 	}
 	labels := s.labels(Label{Integrity: Derived, Sources: []SourceRef{{Kind: "model"}}})
-	for path, l := range handleLabels {
+	for path, h := range handleLabels {
+		l := h.label
+		if base, ok := labels[path]; ok {
+			// A handle carries the input's integrity and provenance, but it must
+			// not lower the sensitivity the argument itself declared.
+			l.Sensitivity = maxSensitivity(l.Sensitivity, base.Sensitivity)
+		}
 		labels[path] = l
 	}
 	target := Resource{}
@@ -214,9 +220,6 @@ func checkResultTags(t reflect.Type) error {
 }
 
 func checkResultType(t reflect.Type, spec tagSpec, depth int, seen map[reflect.Type]bool) error {
-	if depth > 8 {
-		return nil
-	}
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}

@@ -411,7 +411,7 @@ var builtinRules = []Rule{
 		Name:       "pii.fin.iban",
 		Group:      "PERSONAL_DATA",
 		DataType:   5,
-		Regex:      "\\b[A-Z]{2}\\d{2}(?: ?[A-Z0-9]){11,30}\\b",
+		Regex:      "(?i)\\b[A-Z]{2}\\d{2}(?: ?[A-Z0-9]){11,30}\\b",
 		Validators: []Validator{"iban_mod97"},
 		MinLength:  15,
 		Masking:    Masking{CaptureGroups: nil, Placeholder: "IBAN"},

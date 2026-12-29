@@ -720,17 +720,16 @@ func TestSubagentCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		res, err := parent.Run(ctx, principal(), saIn{TenantID: "acme", Query: "q"})
-		if err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 		if inputCalls != 0 {
 			t.Fatalf("subagent Input called %d times after cancellation, want 0", inputCalls)
 		}
-		if len(res.ToolCalls) != 1 || res.ToolCalls[0].Executed {
-			t.Fatalf("tool calls = %+v", res.ToolCalls)
-		}
-		if !strings.Contains(res.ToolCalls[0].Error, context.Canceled.Error()) {
-			t.Fatalf("tool error = %q, want context canceled", res.ToolCalls[0].Error)
+		for _, call := range res.ToolCalls {
+			if call.Executed {
+				t.Fatalf("tool calls = %+v, want no execution", res.ToolCalls)
+			}
 		}
 	})
 
@@ -752,8 +751,8 @@ func TestSubagentCancellation(t *testing.T) {
 		parent := saTask[saIn, saOut](t, e, "parent", "parent-instruction", []gobellim.ToolDef{subTool}, nil)
 
 		res, err := parent.Run(ctx, principal(), saIn{TenantID: "acme", Query: "q"})
-		if err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 		if len(res.ToolCalls) != 1 || res.ToolCalls[0].Executed {
 			t.Fatalf("tool calls = %+v", res.ToolCalls)
@@ -784,8 +783,8 @@ func TestSubagentCancellation(t *testing.T) {
 		parent := saTask[saIn, saOut](t, e, "parent", "parent-instruction", []gobellim.ToolDef{subTool}, nil)
 
 		res, err := parent.Run(ctx, principal(), saIn{TenantID: "acme", Query: "q"})
-		if err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 		if innerExecuted != 0 {
 			t.Fatalf("inner tool executed %d times after cancellation, want 0", innerExecuted)

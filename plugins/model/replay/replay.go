@@ -59,6 +59,12 @@ func NewRecorder(next gobellim.Model) (*Recorder, error) {
 
 // Chat calls next and records the returned response.
 func (r *Recorder) Chat(ctx context.Context, req gobellim.Request) (gobellim.Response, error) {
+	if ctx == nil {
+		return gobellim.Response{}, errors.New("replay: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return gobellim.Response{}, err
+	}
 	digest := RequestDigest(req)
 	resp, err := r.next.Chat(ctx, req)
 	if err != nil {
@@ -140,6 +146,9 @@ func NewPlayer(records []Record) (*Player, error) {
 // Chat returns the next recorded response for the request digest. It fails
 // explicitly when the digest is unknown or its recorded responses are exhausted.
 func (p *Player) Chat(ctx context.Context, req gobellim.Request) (gobellim.Response, error) {
+	if ctx == nil {
+		return gobellim.Response{}, errors.New("replay: nil context")
+	}
 	if err := ctx.Err(); err != nil {
 		return gobellim.Response{}, err
 	}

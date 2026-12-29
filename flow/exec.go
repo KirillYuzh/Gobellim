@@ -143,6 +143,27 @@ func (f *Flow[S]) Resume(
 		return zero, fmt.Errorf("%w: card has no expiry", ErrFlowDrift)
 	}
 	if f.cfg.now().After(card.ExpiresAt) {
+		if f.cfg.runStore != nil {
+			lease, ok, err := f.cfg.runStore.Acquire(ctx, runID, newID("owner_"), f.cfg.runLeaseTTL)
+			if err != nil {
+				return Result[S]{Status: Failed, State: state, RunID: runID}, fmt.Errorf("flow: acquire run lease: %w", err)
+			}
+			if !ok {
+				return Result[S]{Status: Failed, State: state, RunID: runID}, fmt.Errorf("%w: run %s", ErrRunBusy, runID)
+			}
+			defer func() {
+				_ = f.cfg.runStore.Release(context.WithoutCancel(ctx), runID, lease)
+			}()
+			// Consume the nonce as well, so a clock rollback cannot revive an
+			// expired approval after the terminal Expired checkpoint exists.
+			if _, err := f.cfg.store.Claim(ctx, nonce, card.ExpiresAt); err != nil {
+				return Result[S]{Status: Failed, State: state, RunID: runID}, fmt.Errorf("flow: store claim: %w", err)
+			}
+			r := &runner[S]{f: f, runID: runID, durable: true, store: f.cfg.runStore, lease: lease, requester: requester}
+			if err := r.checkpoint(ctx, &state, Expired, nil, nil, "expired"); err != nil {
+				return Result[S]{Status: Failed, State: state, RunID: runID}, err
+			}
+		}
 		f.emit(ctx, gobellim.Event{
 			Kind: gobellim.EventWorkflowExpired, RunID: card.RunID, Flow: f.name, Step: card.Step,
 			PrincipalID: approver.UserID, Tenant: approver.Tenant,
@@ -169,9 +190,9 @@ func (f *Flow[S]) Resume(
 	// application code, not a Tool declaration. A declared target must name its
 	// tenant: filling it from the requester would make the check true by
 	// construction.
-	if a.hasTarget && target.TenantID == "" {
+	if a.hasTarget && (target.Type == "" || target.ID == "" || target.TenantID == "") {
 		return Result[S]{Status: Failed, State: state, RunID: runID},
-			fmt.Errorf("%w: approval target is not bound to a tenant", ErrFlowDrift)
+			fmt.Errorf("%w: approval target is not fully bound", ErrFlowDrift)
 	}
 	if target.TenantID == "" {
 		target.TenantID = requester.Tenant
@@ -330,6 +351,15 @@ func (f *Flow[S]) Continue(ctx context.Context, p gobellim.Principal, runID stri
 	if err := p.Validate(); err != nil {
 		return Result[S]{Status: Failed, RunID: runID}, err
 	}
+	// Check existence before acquiring: Acquire creates a slot in MemRunStore,
+	// and an unknown run id must not leave one behind.
+	rec, found, err := f.cfg.runStore.Load(ctx, runID)
+	if err != nil {
+		return Result[S]{Status: Failed, RunID: runID}, fmt.Errorf("flow: load run: %w", err)
+	}
+	if !found {
+		return Result[S]{Status: Failed, RunID: runID}, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
+	}
 	lease, ok, err := f.cfg.runStore.Acquire(ctx, runID, newID("owner_"), f.cfg.runLeaseTTL)
 	if err != nil {
 		return Result[S]{Status: Failed, RunID: runID}, fmt.Errorf("flow: acquire run lease: %w", err)
@@ -340,8 +370,9 @@ func (f *Flow[S]) Continue(ctx context.Context, p gobellim.Principal, runID stri
 	defer func() {
 		_ = f.cfg.runStore.Release(context.WithoutCancel(ctx), runID, lease)
 	}()
-
-	rec, found, err := f.cfg.runStore.Load(ctx, runID)
+	// Re-read under the lease: another writer may have checkpointed between the
+	// existence check and Acquire.
+	rec, found, err = f.cfg.runStore.Load(ctx, runID)
 	if err != nil {
 		return Result[S]{Status: Failed, RunID: runID}, fmt.Errorf("flow: load run: %w", err)
 	}
@@ -369,8 +400,10 @@ func (f *Flow[S]) Continue(ctx context.Context, p gobellim.Principal, runID stri
 				fmt.Errorf("%w: suspended record has no suspension", ErrFlowDrift)
 		}
 		return Result[S]{Status: Suspended, State: state, Suspension: cloneSuspension(rec.Suspension), RunID: runID}, nil
-	case Done, Rejected, Expired:
+	case Done, Rejected:
 		return Result[S]{Status: rec.Status, State: state, RunID: runID}, nil
+	case Expired:
+		return Result[S]{Status: Expired, State: state, RunID: runID}, fmt.Errorf("%w: run expired", ErrExpired)
 	case Failed:
 		var failErr error
 		if rec.Error != "" {
@@ -497,9 +530,10 @@ func (r *runner[S]) runNode(ctx context.Context, p gobellim.Principal, n *node[S
 		return execDone, nil
 
 	case nodeApprove:
+		approvalBase := withoutApprover(ctx)
 		a := n.approve
 		if a.when != nil {
-			ok, err := a.when(withStepIdentity(ctx, n.id, cursorPath(nodePath)), p, *s)
+			ok, err := a.when(withStepIdentity(approvalBase, n.id, cursorPath(nodePath)), p, *s)
 			if err != nil {
 				f.emit(ctx, gobellim.Event{
 					Kind: gobellim.EventWorkflowFailed, Flow: f.name, Step: n.id,
@@ -514,7 +548,7 @@ func (r *runner[S]) runNode(ctx context.Context, p gobellim.Principal, n *node[S
 				return execDone, nil
 			}
 		}
-		card, err := a.card(withStepIdentity(ctx, n.id, cursorPath(nodePath)), p, *s)
+		card, err := a.card(withStepIdentity(approvalBase, n.id, cursorPath(nodePath)), p, *s)
 		if err != nil {
 			f.emit(ctx, gobellim.Event{
 				Kind: gobellim.EventWorkflowFailed, Flow: f.name, Step: n.id,
@@ -522,7 +556,7 @@ func (r *runner[S]) runNode(ctx context.Context, p gobellim.Principal, n *node[S
 			})
 			return 0, err
 		}
-		card.RunID = newID("r_")
+		card.RunID = r.runID
 		card.Flow = f.name
 		card.Step = n.id
 		card.RequiredPermission = a.permission

@@ -88,6 +88,7 @@ func (w *streamingWrapper) Stream(ctx context.Context, req gobellim.Request) ite
 			name     string
 		}
 		open := make(map[int]*openCall)
+		done := false
 		for upd, serr := range seq {
 			if serr != nil {
 				yield(gobellim.StreamUpdate{}, serr)
@@ -125,6 +126,7 @@ func (w *streamingWrapper) Stream(ctx context.Context, req gobellim.Request) ite
 					delete(open, upd.ToolCallIndex)
 				}
 			case gobellim.StreamDone:
+				done = true
 				if leftover := textRestorer.Flush(); leftover != "" {
 					if !yield(gobellim.StreamUpdate{Kind: gobellim.StreamTextDelta, Text: leftover}, nil) {
 						return
@@ -160,6 +162,9 @@ func (w *streamingWrapper) Stream(ctx context.Context, req gobellim.Request) ite
 			if !yield(upd, nil) {
 				return
 			}
+		}
+		if !done {
+			yield(gobellim.StreamUpdate{}, fmt.Errorf("detect: wrapped model stream ended without completion"))
 		}
 	}
 }
@@ -207,7 +212,7 @@ func prepareRequest(ctx context.Context, proc *Processor, req gobellim.Request) 
 	global := &Mapping{values: make(map[string]string)}
 	var mapping *Mapping
 	process := func(text string, isJSON bool) (string, error) {
-		insp, err := proc.Inspect(ctx, gobellim.Principal{}, DirectionInput, text)
+		insp, err := proc.Inspect(ctx, gobellim.PrincipalFromContext(ctx), DirectionInput, text)
 		if err != nil {
 			return "", err
 		}
@@ -285,6 +290,9 @@ func renameMappingKeys(m *Mapping, used map[string]bool, maxIndex map[string]int
 		}
 		typ, _, _ := parsePlaceholderToken(old)
 		next := maxIndex[typ] + 1
+		if next > maxPlaceholderIndex {
+			return nil, fmt.Errorf("detect: placeholder index limit reached for %s", typ)
+		}
 		for {
 			candidate := formatPlaceholder(typ, next)
 			if !used[candidate] && !reservedOld[candidate] {
@@ -349,7 +357,7 @@ func inspectOutput(ctx context.Context, proc *Processor, resp gobellim.Response)
 }
 
 func inspectOutputField(ctx context.Context, proc *Processor, text string) (string, error) {
-	insp, err := proc.Inspect(ctx, gobellim.Principal{}, DirectionOutput, text)
+	insp, err := proc.Inspect(ctx, gobellim.PrincipalFromContext(ctx), DirectionOutput, text)
 	if err != nil {
 		return "", err
 	}

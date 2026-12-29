@@ -356,6 +356,7 @@ func TestConcurrentEmitCloseAndRuleIDCopy(t *testing.T) {
 	})
 
 	start := make(chan struct{})
+	emitted := make(chan struct{}, 1)
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -373,13 +374,17 @@ func TestConcurrentEmitCloseAndRuleIDCopy(t *testing.T) {
 				// The caller reuses its slice immediately; the sink must have
 				// taken its own bounded copy in Emit.
 				ruleIDs[0] = "write"
+				select {
+				case emitted <- struct{}{}:
+				default:
+				}
 			}
 		}(g)
 	}
 	closeDone := make(chan error, 1)
 	go func() {
 		<-start
-		time.Sleep(2 * time.Millisecond)
+		<-emitted
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		closeDone <- sink.Close(ctx)
@@ -396,6 +401,18 @@ func TestConcurrentEmitCloseAndRuleIDCopy(t *testing.T) {
 	sink.Emit(context.Background(), gobellim.Event{Kind: gobellim.EventTaskStarted, RunID: "after"})
 	if sink.Dropped() != before+1 {
 		t.Fatalf("Dropped after close = %d, want %d", sink.Dropped(), before+1)
+	}
+	snap := collector.snapshot()
+	if len(snap.decodeErrs) != 0 {
+		t.Fatalf("collector decode errors: %v", snap.decodeErrs)
+	}
+	if len(snap.spans) == 0 {
+		t.Fatal("no spans exported before Close")
+	}
+	for _, span := range snap.spans {
+		if got := arrayAttr(attrMap(span.Attributes), "rule_ids"); len(got) != 1 || got[0] != "read" {
+			t.Fatalf("span %q rule_ids = %v, want [read]", span.Name, got)
+		}
 	}
 }
 

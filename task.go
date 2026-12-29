@@ -123,6 +123,7 @@ type PendingAction struct {
 	RunID     string          `json:"run_id"`
 	Task      string          `json:"task"`
 	Tenant    string          `json:"tenant"`
+	Requester string          `json:"requester,omitempty"`
 	Tool      string          `json:"tool"`
 	Nonce     string          `json:"nonce"`
 	Args      json.RawMessage `json:"args"`
@@ -263,6 +264,9 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 			next := *sc
 			next.limits = limits
 			next.maxDepth = limits.MaxSubagentDepth
+			if limits.MaxSubagentCalls < sc.limits.MaxSubagentCalls {
+				next.budget.tighten(limits.MaxSubagentCalls)
+			}
 			ctx = context.WithValue(ctx, subagentScopeKey{}, &next)
 		}
 	} else {
@@ -274,6 +278,7 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 	auditCtx := ctx
 	runCtx, cancel := context.WithTimeout(ctx, limits.MaxWallTime)
 	defer cancel()
+	runCtx = WithPrincipal(runCtx, p)
 
 	runID := newRunID()
 	result.RunID = runID
@@ -295,6 +300,7 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 			RunID: runID, Task: t.cfg.Name, PrincipalID: p.UserID, Tenant: p.Tenant,
 			Latency: t.engine.elapsed(start), ModelCalls: result.ModelCalls, ToolCalls: toolCalls,
 			PromptTokens: result.Usage.PromptTokens, CompletionTokens: result.Usage.CompletionTokens, TotalTokens: result.Usage.TotalTokens,
+			Integrity: result.Label.Integrity, Sensitivity: result.Label.Sensitivity,
 		}
 		switch {
 		case r != nil:
@@ -365,7 +371,7 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 		modelStart := t.engine.now()
 		var resp Response
 		if streaming {
-			resp, err = t.streamResponse(runCtx, req, emit)
+			resp, err = t.streamResponse(runCtx, req, emit, limits)
 		} else {
 			resp, err = t.engine.model.Chat(runCtx, req)
 			if err != nil {
@@ -385,7 +391,14 @@ func (t *Task[In, Out]) runLoop(ctx context.Context, p Principal, in In, streami
 			Latency: t.engine.elapsed(modelStart), Model: resp.Model,
 			PromptTokens: resp.Usage.PromptTokens, CompletionTokens: resp.Usage.CompletionTokens, TotalTokens: resp.Usage.TotalTokens,
 			ModelCalls: result.ModelCalls, ToolCalls: toolCalls,
+			Integrity: result.Label.Integrity, Sensitivity: result.Label.Sensitivity,
 		})
+
+		// Truncation is a budget failure whether or not the reply also carries
+		// tool calls: a cut-off JSON prefix must never reach the Gate.
+		if resp.FinishReason == FinishLength {
+			return result, fmt.Errorf("%w: model output was truncated by the token limit", ErrBudget)
+		}
 
 		if len(resp.Message.ToolCalls) == 0 {
 			out, derr := t.decodeOutput(resp, hs, limits)
@@ -472,42 +485,61 @@ func (t *Task[In, Out]) ExecuteApproved(ctx context.Context, requester, approved
 	if err := ctx.Err(); err != nil {
 		return nil, rec, err
 	}
+	deny := func(kind EventKind, rules []string, reason string) error {
+		rec.Decision = Decision{Kind: Deny, RuleIDs: rules, Reason: reason}
+		t.engine.emit(ctx, Event{
+			Kind: kind, RunID: pending.RunID, Task: t.cfg.Name,
+			PrincipalID: requester.UserID, Tenant: requester.Tenant,
+			Tool: rec.Name, Operation: rec.Operation,
+			Decision: Deny, RuleIDs: rules,
+		})
+		return fmt.Errorf("%w: %w: %s", ErrApprovalInvalid, ErrApprovalDrift, reason)
+	}
 	if pending.Nonce == "" || pending.Digest == "" || pending.ExpiresAt.IsZero() {
-		return nil, rec, fmt.Errorf("%w: %w: pending action is incomplete", ErrApprovalInvalid, ErrApprovalDrift)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalDrift}, "pending action is incomplete")
 	}
 	if !t.engine.signedByUs(pending) {
 		// Only an action this engine escalated may be executed. Without this the
 		// struct is a bearer token: whoever can call ExecuteApproved could supply
 		// its own arguments, digest and nonce.
-		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleApprovalForged}, Reason: "pending action was not issued by this engine"}
-		return nil, rec, fmt.Errorf("%w: %w: pending action was not issued by this engine", ErrApprovalInvalid, ErrApprovalDrift)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalForged}, "pending action was not issued by this engine")
 	}
 	ct, ok := t.tools[pending.Tool]
 	if !ok {
-		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleUnknownTool}, Reason: "unknown tool"}
-		return nil, rec, fmt.Errorf("%w: %w: unknown tool %q", ErrApprovalInvalid, ErrApprovalDrift, pending.Tool)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleUnknownTool}, "unknown tool")
 	}
 	rec.Operation = ct.spec.operation
 	if pending.Task != t.cfg.Name {
-		return nil, rec, fmt.Errorf("%w: %w: action belongs to task %q", ErrApprovalInvalid, ErrApprovalDrift, pending.Task)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalDrift}, fmt.Sprintf("action belongs to task %q", pending.Task))
 	}
 	if pending.Tenant != requester.Tenant {
-		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleTenantMismatch}, Reason: "resource is bound to another tenant"}
-		return nil, rec, fmt.Errorf("%w: %w: tenant mismatch", ErrApprovalInvalid, ErrApprovalDrift)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleTenantMismatch}, "resource is bound to another tenant")
+	}
+	if pending.Requester != "" && pending.Requester != requester.UserID {
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalDrift}, "action was escalated for another requester")
+	}
+	if approvedBy.Tenant != requester.Tenant {
+		return nil, rec, deny(EventApprovalDenied, []string{RuleTenantMismatch}, "approver belongs to another tenant")
 	}
 	if pending.Card.Tool != ct.spec.name || pending.Card.Operation != ct.spec.operation {
-		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleApprovalDrift}, Reason: "tool or operation changed since approval"}
-		return nil, rec, fmt.Errorf("%w: %w: tool or operation changed since approval", ErrApprovalInvalid, ErrApprovalDrift)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalDrift}, "tool or operation changed since approval")
 	}
 	if pending.Card.RunID != pending.RunID || !pending.Card.ExpiresAt.Equal(pending.ExpiresAt) {
-		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleApprovalDrift}, Reason: "run or expiry changed since approval"}
-		return nil, rec, fmt.Errorf("%w: %w: run or expiry changed since approval", ErrApprovalInvalid, ErrApprovalDrift)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalDrift}, "run or expiry changed since approval")
 	}
 	if pending.Card.FourEyes && approvedBy.UserID == requester.UserID {
-		return nil, rec, fmt.Errorf("%w: four-eyes requires a different approver", ErrApprovalInvalid)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalDrift}, "four-eyes requires a different approver")
 	}
 	if t.engine.now().After(pending.ExpiresAt) {
-		return nil, rec, fmt.Errorf("%w: %w: expired at %s", ErrApprovalInvalid, ErrApprovalExpired, pending.ExpiresAt.Format(time.RFC3339))
+		reason := fmt.Sprintf("expired at %s", pending.ExpiresAt.Format(time.RFC3339))
+		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleApprovalExpired}, Reason: reason}
+		t.engine.emit(ctx, Event{
+			Kind: EventApprovalDenied, RunID: pending.RunID, Task: t.cfg.Name,
+			PrincipalID: requester.UserID, Tenant: requester.Tenant,
+			Tool: ct.spec.name, Operation: ct.spec.operation,
+			Decision: Deny, RuleIDs: rec.Decision.RuleIDs,
+		})
+		return nil, rec, fmt.Errorf("%w: %w: %s", ErrApprovalInvalid, ErrApprovalExpired, reason)
 	}
 
 	limits := t.limits
@@ -533,8 +565,7 @@ func (t *Task[In, Out]) ExecuteApproved(ctx context.Context, requester, approved
 	// not the executed action. The digest of the executed arguments is what
 	// binds the approval.
 	if prep.digest != pending.Digest || pending.Card.Digest != pending.Digest {
-		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleApprovalDrift}, Reason: "action changed after approval"}
-		return nil, rec, fmt.Errorf("%w: %w: action changed after approval", ErrApprovalInvalid, ErrApprovalDrift)
+		return nil, rec, deny(EventApprovalDenied, []string{RuleApprovalDrift}, "action changed after approval")
 	}
 
 	decision := t.engine.decideApproved(ctx, requester, prep)
@@ -557,9 +588,23 @@ func (t *Task[In, Out]) ExecuteApproved(ctx context.Context, requester, approved
 
 	claimed, err := t.engine.claims.Claim(ctx, pending.Nonce, pending.ExpiresAt)
 	if err != nil {
+		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleApprovalDrift}, Reason: "claim store failed"}
+		t.engine.emit(ctx, Event{
+			Kind: EventApprovalDenied, RunID: pending.RunID, Task: t.cfg.Name,
+			PrincipalID: requester.UserID, Tenant: requester.Tenant,
+			Tool: ct.spec.name, Operation: ct.spec.operation,
+			Decision: Deny, RuleIDs: rec.Decision.RuleIDs,
+		})
 		return nil, rec, fmt.Errorf("%w: claim: %w", ErrApprovalInvalid, err)
 	}
 	if !claimed {
+		rec.Decision = Decision{Kind: Deny, RuleIDs: []string{RuleApprovalReplay}, Reason: "approval already used"}
+		t.engine.emit(ctx, Event{
+			Kind: EventApprovalDenied, RunID: pending.RunID, Task: t.cfg.Name,
+			PrincipalID: requester.UserID, Tenant: requester.Tenant,
+			Tool: ct.spec.name, Operation: ct.spec.operation,
+			Decision: Deny, RuleIDs: rec.Decision.RuleIDs,
+		})
 		return nil, rec, fmt.Errorf("%w: %w", ErrApprovalInvalid, ErrApprovalReplay)
 	}
 
@@ -761,6 +806,7 @@ func (t *Task[In, Out]) pending(runID string, p Principal, c prepared, d Decisio
 		RunID:     runID,
 		Task:      t.cfg.Name,
 		Tenant:    p.Tenant,
+		Requester: p.UserID,
 		Tool:      c.spec.name,
 		Nonce:     newNonce(),
 		Args:      c.raw,

@@ -194,6 +194,14 @@ type subagentBudget struct {
 
 // enter reserves one subagent call if both the depth and the shared call count
 // stay within budget.
+func (b *subagentBudget) tighten(maxCalls int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if maxCalls > 0 && maxCalls < b.maxCalls {
+		b.maxCalls = maxCalls
+	}
+}
+
 func (b *subagentBudget) enter(maxDepth, nextDepth int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -76,7 +76,7 @@ func proofMessage(p *PendingAction) []byte {
 		b = append(b, s...)
 		b = append(b, 0)
 	}
-	for _, s := range []string{p.RunID, p.Task, p.Tenant, p.Tool, p.Nonce, p.Digest} {
+	for _, s := range []string{p.RunID, p.Task, p.Tenant, p.Requester, p.Tool, p.Nonce, p.Digest} {
 		add(s)
 	}
 	for _, s := range []string{
@@ -90,10 +90,13 @@ func proofMessage(p *PendingAction) []byte {
 	b = append(b, 0)
 	b = strconv.AppendInt(b, p.Card.ExpiresAt.UnixNano(), 10)
 	b = append(b, 0)
+	b = strconv.AppendInt(b, int64(len(p.Card.Provenance)), 10)
+	b = append(b, 0)
 	for _, pr := range p.Card.Provenance {
 		add(pr.Arg)
 		add(pr.Source)
 		add(pr.Integrity.String())
+		add(pr.Sensitivity.String())
 	}
 	return strconv.AppendInt(b, p.ExpiresAt.UnixNano(), 10)
 }

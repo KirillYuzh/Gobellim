@@ -75,6 +75,7 @@ func (g *graphRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, error) {
 	if err != nil {
 		return nil, err
 	}
+	seeds = stripSecretIDs(seeds, secretIDs)
 	if len(seeds) == 0 {
 		return nil, nil
 	}
@@ -106,16 +107,17 @@ func (g *graphRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, error) {
 // copied slice without secret hits. Any chunk id observed as Secret is remembered
 // in secretIDs and never returned as non-secret later in the same retrieval.
 func selectNonSecretHits(hits []Hit, q Query, secretIDs map[string]bool) ([]Hit, error) {
-	out := make([]Hit, 0, len(hits))
 	for _, h := range hits {
 		if err := validateHit(h, q.Principal); err != nil {
 			return nil, err
 		}
 		if h.Sensitivity == Secret {
 			secretIDs[h.ChunkID] = true
-			continue
 		}
-		if secretIDs[h.ChunkID] {
+	}
+	out := make([]Hit, 0, len(hits))
+	for _, h := range hits {
+		if h.Sensitivity == Secret || secretIDs[h.ChunkID] {
 			continue
 		}
 		out = append(out, h)

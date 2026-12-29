@@ -1,9 +1,29 @@
 package gobellim
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 )
+
+type principalContextKey struct{}
+
+// WithPrincipal attaches the authenticated caller to ctx so optional packages
+// that only see a context, such as a wrapping model, can label their audit
+// events with the same principal.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, principalContextKey{}, p)
+}
+
+// PrincipalFromContext returns the principal attached by WithPrincipal, or the
+// zero value when there is none.
+func PrincipalFromContext(ctx context.Context) Principal {
+	if ctx == nil {
+		return Principal{}
+	}
+	p, _ := ctx.Value(principalContextKey{}).(Principal)
+	return p
+}
 
 // ContextBlock is one piece of retrieved external text. Its integrity is always
 // Untrusted; Sensitivity controls redaction only.

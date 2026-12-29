@@ -87,7 +87,7 @@ Gobellim до 1.0. Поддерживается только последний 
 | общий ключ требует общего claim store            | `TestSharedApprovalKeyRequiresASharedClaimStore`, `TestWithSealerRequiresWithStore`                          |
 | redaction результата fail-closed                 | `TestResultRedactionCoversMapBytesAndString`, `TestSensitivityOnScalarResultIsRejected`, `FuzzRedactResult`  |
 | отменённое одобрение не сжигает nonce            | `TestCanceledApprovalDoesNotConsumeTheNonce`                                                                 |
-| одобрение одноразово                             | `TestExecuteApprovedIsSingleUse`, `TestParallelResume`                                                       |
+| одобрение одноразово                             | `TestExecuteApprovedIsSingleUse`, `TestConcurrentResumeIsSingleUse`                                          |
 | цель одобрения привязана к tenant                | `TestResumeRejectsForeignTenantTarget`                                                                       |
 | подделанная карточка отклоняется                 | `TestTamperedCard`                                                                                           |
 | восстановление сохраняет границу requester'а     | `TestContinueRequiresSameRequester`                                                                          |

@@ -458,6 +458,9 @@ func TestP3DurableContinueFailedTerminal(t *testing.T) {
 	if !errors.Is(err, sentinel) || res.Status != Failed {
 		t.Fatalf("status=%v err=%v", res.Status, err)
 	}
+	// RunRecord.Error persists only the message, so Continue reconstructs a
+	// fresh errors.New(rec.Error) and cannot preserve the sentinel's identity.
+	// Matching the text is the strongest guarantee a durable record can keep.
 	cont, err := wf.Continue(ctx, requester(), res.RunID)
 	if cont.Status != Failed || cont.State.Count != 7 || err == nil || err.Error() != sentinel.Error() {
 		t.Fatalf("continue failed status=%v state=%+v err=%v", cont.Status, cont.State, err)

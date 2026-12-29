@@ -53,10 +53,10 @@ type streamedCall struct {
 // streamResponse consumes one model call for RunStream. A StreamingModel is
 // streamed and assembled; any other Model is called through Chat and its reply
 // is replayed as the same update sequence.
-func (t *Task[In, Out]) streamResponse(ctx context.Context, req Request, emit func(StreamUpdate) error) (Response, error) {
+func (t *Task[In, Out]) streamResponse(ctx context.Context, req Request, emit func(StreamUpdate) error, limits Limits) (Response, error) {
 	sm, ok := t.engine.model.(StreamingModel)
 	if !ok {
-		return t.chatAsStream(ctx, req, emit)
+		return t.chatAsStream(ctx, req, emit, limits)
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -93,9 +93,9 @@ func (t *Task[In, Out]) streamResponse(ctx context.Context, req Request, emit fu
 		switch upd.Kind {
 		case StreamTextDelta:
 			n := len(upd.Text)
-			if outBytes+n > t.limits.MaxOutputBytes {
+			if outBytes+n > limits.MaxOutputBytes {
 				cancel()
-				return Response{}, fmt.Errorf("%w: model output is %d bytes, cap is %d", ErrBudget, outBytes+n, t.limits.MaxOutputBytes)
+				return Response{}, fmt.Errorf("%w: model output is %d bytes, cap is %d", ErrBudget, outBytes+n, limits.MaxOutputBytes)
 			}
 			outBytes += n
 			text.WriteString(upd.Text)
@@ -117,9 +117,9 @@ func (t *Task[In, Out]) streamResponse(ctx context.Context, req Request, emit fu
 				cancel()
 				return Response{}, fmt.Errorf("gobellim: model stream: duplicate tool call id %q", upd.ToolCallID)
 			}
-			if len(calls)+1 > t.limits.MaxToolCalls {
+			if len(calls)+1 > limits.MaxToolCalls {
 				cancel()
-				return Response{}, fmt.Errorf("%w: %d tool calls, cap is %d", ErrMaxSteps, len(calls)+1, t.limits.MaxToolCalls)
+				return Response{}, fmt.Errorf("%w: %d tool calls, cap is %d", ErrMaxSteps, len(calls)+1, limits.MaxToolCalls)
 			}
 			ids[upd.ToolCallID] = upd.ToolCallIndex
 			calls[upd.ToolCallIndex] = &streamedCall{id: upd.ToolCallID, name: upd.ToolName}
@@ -135,9 +135,9 @@ func (t *Task[In, Out]) streamResponse(ctx context.Context, req Request, emit fu
 				return Response{}, fmt.Errorf("gobellim: model stream: arguments after end for tool call %d", upd.ToolCallIndex)
 			}
 			n := len(upd.ArgsDelta)
-			if outBytes+n > t.limits.MaxOutputBytes {
+			if outBytes+n > limits.MaxOutputBytes {
 				cancel()
-				return Response{}, fmt.Errorf("%w: model output is %d bytes, cap is %d", ErrBudget, outBytes+n, t.limits.MaxOutputBytes)
+				return Response{}, fmt.Errorf("%w: model output is %d bytes, cap is %d", ErrBudget, outBytes+n, limits.MaxOutputBytes)
 			}
 			outBytes += n
 			tc.args.WriteString(upd.ArgsDelta)
@@ -230,10 +230,17 @@ func (t *Task[In, Out]) streamResponse(ctx context.Context, req Request, emit fu
 
 // chatAsStream replays a non-streaming Chat reply as the same update shape a
 // StreamingModel would produce, so a consumer sees one sequence either way.
-func (t *Task[In, Out]) chatAsStream(ctx context.Context, req Request, emit func(StreamUpdate) error) (Response, error) {
+func (t *Task[In, Out]) chatAsStream(ctx context.Context, req Request, emit func(StreamUpdate) error, limits Limits) (Response, error) {
 	resp, err := t.engine.model.Chat(ctx, req)
 	if err != nil {
 		return Response{}, fmt.Errorf("gobellim: model: %w", err)
+	}
+	outBytes := len(resp.Message.Content)
+	for _, tc := range resp.Message.ToolCalls {
+		outBytes += len(tc.Args)
+	}
+	if outBytes > limits.MaxOutputBytes {
+		return Response{}, fmt.Errorf("%w: model output is %d bytes, cap is %d", ErrBudget, outBytes, limits.MaxOutputBytes)
 	}
 	if emit == nil {
 		return resp, nil
@@ -244,13 +251,7 @@ func (t *Task[In, Out]) chatAsStream(ctx context.Context, req Request, emit func
 		}
 		return nil
 	}
-	outBytes := 0
 	if resp.Message.Content != "" {
-		n := len(resp.Message.Content)
-		if outBytes+n > t.limits.MaxOutputBytes {
-			return Response{}, fmt.Errorf("%w: model output is %d bytes, cap is %d", ErrBudget, outBytes+n, t.limits.MaxOutputBytes)
-		}
-		outBytes += n
 		if err := send(StreamUpdate{Kind: StreamTextDelta, Text: resp.Message.Content}); err != nil {
 			return Response{}, err
 		}
@@ -265,11 +266,6 @@ func (t *Task[In, Out]) chatAsStream(ctx context.Context, req Request, emit func
 			return Response{}, err
 		}
 		if tc.Args != "" {
-			n := len(tc.Args)
-			if outBytes+n > t.limits.MaxOutputBytes {
-				return Response{}, fmt.Errorf("%w: model output is %d bytes, cap is %d", ErrBudget, outBytes+n, t.limits.MaxOutputBytes)
-			}
-			outBytes += n
 			if err := send(StreamUpdate{
 				Kind:          StreamToolCallArgs,
 				ToolCallIndex: i,

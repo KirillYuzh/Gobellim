@@ -41,6 +41,15 @@ func redactResult(v any, tool string, hs *handleSet) (any, Label) {
 }
 
 func redactValue(v reflect.Value, base Label, hs *handleSet, seen *Label) any {
+	return redactValueCycle(v, base, hs, seen, make(map[visit]bool))
+}
+
+type visit struct {
+	kind reflect.Kind
+	ptr  uintptr
+}
+
+func redactValueCycle(v reflect.Value, base Label, hs *handleSet, seen *Label, stack map[visit]bool) any {
 	if !v.IsValid() {
 		return nil
 	}
@@ -48,7 +57,25 @@ func redactValue(v reflect.Value, base Label, hs *handleSet, seen *Label) any {
 		if v.IsNil() {
 			return nil
 		}
+		if v.Kind() == reflect.Pointer {
+			key := visit{kind: reflect.Pointer, ptr: v.Pointer()}
+			if stack[key] {
+				return nil
+			}
+			stack[key] = true
+			defer delete(stack, key)
+		}
 		v = v.Elem()
+	}
+	if v.Kind() == reflect.Map || v.Kind() == reflect.Slice {
+		if !v.IsNil() {
+			key := visit{kind: v.Kind(), ptr: v.Pointer()}
+			if stack[key] {
+				return nil
+			}
+			stack[key] = true
+			defer delete(stack, key)
+		}
 	}
 	if isContextType(v.Type()) {
 		c, _ := v.Interface().(Context)
@@ -79,21 +106,21 @@ func redactValue(v reflect.Value, base Label, hs *handleSet, seen *Label) any {
 			}
 			if sf.Anonymous && !hasExplicitJSONName(sf) {
 				// encoding/json flattens an embedded struct; keep the wire shape.
-				if inner, ok := redactValue(fv, base, hs, seen).(map[string]any); ok {
+				if inner, ok := redactValueCycle(fv, base, hs, seen, stack).(map[string]any); ok {
 					for k, val := range inner {
 						out[k] = val
 					}
 					continue
 				}
 			}
-			out[name] = redactField(fv, base, sf, hs, seen)
+			out[name] = redactField(fv, base, sf, hs, seen, stack)
 		}
 		return out
 	case reflect.Map:
 		out := make(map[string]any, v.Len())
 		iter := v.MapRange()
 		for iter.Next() {
-			out[fmt.Sprint(iter.Key().Interface())] = redactValue(iter.Value(), base, hs, seen)
+			out[fmt.Sprint(iter.Key().Interface())] = redactValueCycle(iter.Value(), base, hs, seen, stack)
 		}
 		return out
 	case reflect.Slice, reflect.Array:
@@ -105,7 +132,7 @@ func redactValue(v reflect.Value, base Label, hs *handleSet, seen *Label) any {
 		}
 		out := make([]any, 0, v.Len())
 		for i := 0; i < v.Len(); i++ {
-			out = append(out, redactValue(v.Index(i), base, hs, seen))
+			out = append(out, redactValueCycle(v.Index(i), base, hs, seen, stack))
 		}
 		return out
 	default:
@@ -113,14 +140,25 @@ func redactValue(v reflect.Value, base Label, hs *handleSet, seen *Label) any {
 	}
 }
 
-func redactField(v reflect.Value, base Label, sf reflect.StructField, hs *handleSet, seen *Label) any {
+func redactField(v reflect.Value, base Label, sf reflect.StructField, hs *handleSet, seen *Label, stack map[visit]bool) any {
 	spec, err := parseTag(sf.Tag.Get("gobellim"))
 	if err != nil {
-		spec = tagSpec{}
+		// NewTask rejects a bad tag; if one reaches here anyway, fail closed by
+		// hiding the value instead of passing it through.
+		spec = tagSpec{sensitivity: Secret, hasSensitivity: true}
 	}
 	if spec.hasSensitivity {
 		base.Sensitivity = spec.sensitivity
 		seen.Sensitivity = maxSensitivity(seen.Sensitivity, spec.sensitivity)
+	}
+	for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	if !v.IsValid() {
+		return nil
 	}
 	switch {
 	case v.Kind() == reflect.String:
@@ -143,7 +181,7 @@ func redactField(v reflect.Value, base Label, sf reflect.StructField, hs *handle
 	}
 	// A nested struct or slice carries no tag of its own; its fields do, and
 	// redactValue reads them with the updated base.
-	return redactValue(v, base, hs, seen)
+	return redactValueCycle(v, base, hs, seen, stack)
 }
 
 func redactString(s string, l Label, hs *handleSet) string {
@@ -154,9 +192,9 @@ func redactString(s string, l Label, hs *handleSet) string {
 	case Secret:
 		return hs.put(s, l)
 	case Patterns:
-		return maskPatterns(s, l, hs)
+		return maskPatterns(escapeHandleLiterals(s), l, hs)
 	default:
-		return s
+		return escapeHandleLiterals(s)
 	}
 }
 

@@ -168,7 +168,7 @@ func (m *MemRunStore) Save(ctx context.Context, runID string, rec RunRecord, lea
 	slot := m.slots[runID]
 	if slot == nil || lease.RunID != runID || lease.Fence != slot.fence ||
 		!slot.hasLease || !now.Before(slot.leaseUntil) ||
-		(!lease.ExpiresAt.IsZero() && !lease.ExpiresAt.Equal(slot.leaseUntil)) {
+		!lease.ExpiresAt.Equal(slot.leaseUntil) {
 		return fmt.Errorf("%w: run %s", ErrLeaseLost, runID)
 	}
 	out := cloneRunRecord(rec)
@@ -186,7 +186,7 @@ func (m *MemRunStore) Release(ctx context.Context, runID string, lease Lease) er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	slot := m.slots[runID]
-	if slot == nil || (lease.RunID != "" && lease.RunID != runID) || slot.fence != lease.Fence {
+	if slot == nil || lease.RunID != runID || slot.fence != lease.Fence {
 		return fmt.Errorf("%w: run %s", ErrLeaseLost, runID)
 	}
 	slot.hasLease = false

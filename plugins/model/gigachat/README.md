@@ -15,4 +15,4 @@
 Использование: импортируйте
 `github.com/KirillYuzh/Gobellim/plugins/model/gigachat` и передайте модель в
 `gobellim.WithModel`, либо подключите модуль через `require`/`replace` из
-собственного модуля. Живой smoke-тест приложения — в `examples/app`.
+собственного модуля. Живой smoke-тест приложения — в локальном `examples/web`.

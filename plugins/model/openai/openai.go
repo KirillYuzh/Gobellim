@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -94,8 +95,11 @@ func New(cfg Config) (*Model, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("openai: base URL must be an absolute http(s) URL")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("openai: base URL must not contain a query or fragment")
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return nil, errors.New("openai: base URL must use https outside loopback")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("openai: base URL must not contain credentials, query or fragment")
 	}
 	if cfg.Timeout < 0 {
 		return nil, errors.New("openai: timeout must not be negative")
@@ -113,6 +117,14 @@ func New(cfg Config) (*Model, error) {
 // Chat sends one chat completions request and maps the first choice back to
 // gobellim.Response. It performs exactly one HTTP request: retries are not
 // part of the adapter.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (m *Model) Chat(ctx context.Context, req gobellim.Request) (gobellim.Response, error) {
 	if ctx == nil {
 		return gobellim.Response{}, errors.New("openai: nil context")
@@ -405,6 +417,9 @@ func (m *Model) decode(ctx context.Context, resp *http.Response) (gobellim.Respo
 		if err != nil {
 			return gobellim.Response{}, errors.New("openai: tool call arguments are not a JSON string")
 		}
+		if len(bytes.TrimSpace([]byte(args))) == 0 {
+			args = "{}"
+		}
 		msg.ToolCalls = append(msg.ToolCalls, gobellim.ToolCall{
 			ID:   tc.ID,
 			Name: tc.Function.Name,
@@ -414,7 +429,9 @@ func (m *Model) decode(ctx context.Context, resp *http.Response) (gobellim.Respo
 
 	finish := mapFinish(choice.FinishReason)
 	if len(msg.ToolCalls) > 0 {
-		finish = gobellim.FinishToolCalls
+		if finish != gobellim.FinishLength {
+			finish = gobellim.FinishToolCalls
+		}
 	} else if finish == gobellim.FinishToolCalls {
 		// The contract forbids tool_calls without a tool call; an inconsistent
 		// provider answer becomes Other rather than a false tool-call state.
