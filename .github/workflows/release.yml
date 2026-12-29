@@ -29,9 +29,14 @@ jobs:
           set -euo pipefail
           go install "github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@${CYCLONEDX_GOMOD_VERSION}"
           bin="$(go env GOPATH)/bin/cyclonedx-gomod"
-          # flow, store/sql, testkit, plugins/* and examples/* are packages of
-          # this module, so one SBOM describes every published package.
-          "$bin" mod -json -output sbom-core.cdx.json .
+          # The root module and every plugin are separate Go modules, so each
+          # needs its own SBOM. examples/ is local and not released.
+          mods=$(find . \( -name .git -o -name .gocache -o -name .gomodcache -o -name node_modules -o -path ./examples \) -prune -o -name go.mod -print | sed 's|^\./||' | sort)
+          for mod in $mods; do
+            dir=$(dirname "$mod")
+            safe=$(printf '%s' "$dir" | sed 's|^\.$|core|; s|/|_|g')
+            "$bin" mod -json -output "sbom-${safe}.cdx.json" "$dir"
+          done
           ls -l sbom-*.cdx.json
 
       - uses: actions/upload-artifact@v4

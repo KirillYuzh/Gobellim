@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +34,9 @@ type Config struct {
 	// DryRun writes the ingestion payload to Writer instead of posting it.
 	DryRun bool
 	Writer io.Writer
+	// AllowInsecureHTTP permits an http:// host that is not loopback. It exists
+	// for a private collector; without it the API key must travel over TLS.
+	AllowInsecureHTTP bool
 	// OnError receives background delivery errors. It must not log secrets.
 	OnError func(error)
 	// OnDrop receives an event the queue could not accept. Audit loss must be
@@ -74,6 +79,19 @@ func New(cfg Config) (*Sink, error) {
 		cfg.Host = defaultHost
 	}
 	cfg.Host = strings.TrimRight(cfg.Host, "/")
+	if strings.TrimSpace(cfg.Host) != cfg.Host || strings.ContainsAny(cfg.Host, " \t\r\n") {
+		return nil, fmt.Errorf("langfuse: host must not contain whitespace")
+	}
+	u, err := url.Parse(cfg.Host)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("langfuse: host must be an absolute URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("langfuse: host must not contain credentials, query or fragment")
+	}
+	if u.Scheme == "http" && !cfg.AllowInsecureHTTP && !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("langfuse: host must use https")
+	}
 	if !cfg.DryRun && (cfg.PublicKey == "" || cfg.SecretKey == "") {
 		return nil, fmt.Errorf("langfuse: public and secret keys are required")
 	}
@@ -86,6 +104,11 @@ func New(cfg Config) (*Sink, error) {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
 	}
+	client := *cfg.HTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	cfg.HTTPClient = &client
 	if cfg.Writer == nil {
 		cfg.Writer = io.Discard
 	}
@@ -103,6 +126,7 @@ func New(cfg Config) (*Sink, error) {
 // Emit queues one event. It never blocks the caller; when the queue is full or
 // the sink is closing the event is dropped, counted and reported to OnDrop.
 func (s *Sink) Emit(_ context.Context, e gobellim.Event) {
+	e = sanitizeEvent(e)
 	s.mu.RLock()
 	closed := s.closed
 	if !closed {
@@ -122,6 +146,9 @@ func (s *Sink) Emit(_ context.Context, e gobellim.Event) {
 
 // Close flushes queued events and stops the sink. It is safe to call twice.
 func (s *Sink) Close(ctx context.Context) error {
+	if ctx == nil {
+		return fmt.Errorf("langfuse: nil context")
+	}
 	s.once.Do(func() {
 		s.mu.Lock()
 		s.closed = true
@@ -241,6 +268,74 @@ func (s *Sink) report(err error) {
 	}
 }
 
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func sanitizeEvent(e gobellim.Event) gobellim.Event {
+	e.Error = safeErrorClass(e.Error)
+	e.RuleIDs = sanitizeRuleIDs(e.RuleIDs)
+	return e
+}
+
+func bounded(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
+
+func sanitizeRuleIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	limit := min(len(ids), 32)
+	seen := make(map[string]bool, limit)
+	out := make([]string, 0, limit)
+	for _, id := range ids[:limit] {
+		rule := safeRuleID(id)
+		if seen[rule] {
+			continue
+		}
+		seen[rule] = true
+		out = append(out, rule)
+	}
+	return out
+}
+
+func safeRuleID(value string) string {
+	switch value {
+	case "tenant-mismatch", "target-unbound", "ungrounded", "authz-error", "rbac-acl",
+		"business-validate", "compute", "read", "write", "write-untrusted", "send",
+		"send-derived", "send-untrusted", "delete", "delete-untrusted",
+		"unknown-operation", "approved", "approval-forged", "approval-drift",
+		"approval-expired", "approval-replay", "unknown-tool", "invalid-args", "batch-suspended":
+		return value
+	default:
+		return "other"
+	}
+}
+
+func safeErrorClass(value string) string {
+	if value == "" {
+		return ""
+	}
+	switch value {
+	case "budget", "max-steps", "egress", "invalid-args", "unauthorized",
+		"unsupported-type", "approval-replay", "approval-expired", "approval-drift",
+		"claim-store-full", "approval", "error", "panic", "incomplete", "tool-failed",
+		"output-budget", "step-failed", "when-failed", "card-failed",
+		"approver-permission", "action-permission":
+		return value
+	default:
+		return "error"
+	}
+}
+
 type ingestionEvent struct {
 	ID        string `json:"id"`
 	Timestamp string `json:"timestamp"`
@@ -333,9 +428,9 @@ func (s *Sink) convert(e gobellim.Event) []ingestionEvent {
 		return []ingestionEvent{{
 			ID: s.newID(), Timestamp: stamp, Type: "span-create",
 			Body: spanBody{
-				ID: s.newID(), TraceID: traceID, Name: name,
+				ID: s.newID(), TraceID: traceID, Name: bounded(name, 256),
 				StartTime: formatTime(start), EndTime: stamp,
-				Level: level, Metadata: s.metadata(e), StatusMsg: e.Error,
+				Level: level, Metadata: s.metadata(e), StatusMsg: safeErrorClass(e.Error),
 			},
 		}}
 	}
@@ -364,7 +459,7 @@ func (s *Sink) metadata(e gobellim.Event) map[string]any {
 	add("tool", e.Tool)
 	add("policy_version", e.PolicyVersion)
 	add("args_digest", e.ArgsDigest)
-	add("error", e.Error)
+	add("error", safeErrorClass(e.Error))
 	if e.Operation != gobellim.OperationUnknown {
 		m["operation"] = e.Operation.String()
 	}
@@ -372,7 +467,7 @@ func (s *Sink) metadata(e gobellim.Event) map[string]any {
 		m["decision"] = e.Decision.String()
 	}
 	if len(e.RuleIDs) > 0 {
-		m["rules"] = e.RuleIDs
+		m["rules"] = append([]string(nil), e.RuleIDs...)
 	}
 	if e.Tool != "" {
 		m["integrity"] = e.Integrity.String()

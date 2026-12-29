@@ -333,8 +333,12 @@ func (cr *compiledRule) accepts(candidate string) bool {
 
 func (rs *Ruleset) scan(text string) []scanMatch {
 	var all []scanMatch
+	lowerText := strings.ToLower(text)
 	for i := range rs.rules {
 		cr := &rs.rules[i]
+		if len(cr.rule.Keywords) > 0 && !hasKeyword(lowerText, cr.rule.Keywords) {
+			continue
+		}
 		locs := cr.re.FindAllStringSubmatchIndex(text, -1)
 		for _, loc := range locs {
 			start, end, ok := semanticSpan(loc, text, cr.rule.Masking.CaptureGroups)
@@ -384,6 +388,15 @@ func semanticSpan(loc []int, text string, captureGroups []int) (start, end int, 
 // resolveConflicts coalesces overlapping matches into one union span so no
 // detected byte is emitted unmasked. The span is attributed to its longest
 // constituent (then lowest start, then rule ID for determinism).
+func hasKeyword(lowerText string, keywords []string) bool {
+	for _, kw := range keywords {
+		if kw != "" && strings.Contains(lowerText, strings.ToLower(kw)) {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveConflicts(text string, matches []scanMatch) []scanMatch {
 	if len(matches) <= 1 {
 		return matches

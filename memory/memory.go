@@ -247,6 +247,9 @@ func validateStored(rec Record, scope Scope, kind Kind, requireKind bool) error 
 	if scope.ThreadID != "" && rec.Scope.ThreadID != scope.ThreadID {
 		return fmt.Errorf("%w: %w: record thread does not match scope", ErrInvalidRecord, ErrTenantMismatch)
 	}
+	if scope.ResourceType != "" && rec.Scope.ResourceType != scope.ResourceType {
+		return fmt.Errorf("%w: %w: record resource type does not match scope", ErrInvalidRecord, ErrTenantMismatch)
+	}
 	if scope.ResourceID != "" && rec.Scope.ResourceID != scope.ResourceID {
 		return fmt.Errorf("%w: %w: record resource does not match scope", ErrInvalidRecord, ErrTenantMismatch)
 	}

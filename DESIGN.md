@@ -118,7 +118,7 @@ gobellim/
   model.go              # интерфейс модели и нейтральные DTO
   tool.go               # типизированный Tool и реестр
   principal.go          # principal из приложения; без собственной аутентификации
-  labels.go             # provenance, integrity, sensitivity, readers
+  labels.go             # provenance, integrity, sensitivity
   gate.go               # единственная точка исполнения tool calls
   policy.go             # Authorizer, Decision, Operation
   schema.go             # поддерживаемое подмножество тегов/валидации
@@ -137,16 +137,15 @@ gobellim/
   detect/               # необязательные сигнальные детекторы, masking/restore и WrapModel
   knowledge/            # RAG-retrieval, рецепты Rewrite/HyDE/Decompose/ParentChild/MultiQuery/SelfQuery/Route/Compress/AutoMerge/Iterative/Corrective/Graph/Hopfield
   memory/               # история, рабочая и долгая память
-  testkit/              # FakeModel, scripted tools, fake clock, malicious cases
-  replay/               # replay policy decisions и diff
-  model/httpjson/       # отдельный модуль/пакет адаптера модели на net/http
+  testkit/              # FakeModel, Recorder, DiscardAudit и contract-наборы
+  testkit/contract/     # conformance-проверки портов Model, StreamingModel, ClaimStore, Sink
   httpapproval/         # необязательные handlers одобрения/отказа на net/http
-  otel/                 # необязательный экспорт телеметрии
   plugins/mcp/client/   # MCP-клиент Streamable HTTP и обёртка инструментов
   store/sql/            # необязательный Store поверх database/sql
+  tools/newplugin/      # генератор скелета модуля plugins/<kind>/<name>
 ```
 
-`flow`, `detect`, `httpapproval`, `otel`, `model/*` и `store/*` не должны создавать неявные зависимости core от своих внешних библиотек. В первом прототипе допустимо держать часть файлов в одном Go-пакете; границы на диаграмме — прежде всего границы ответственности.
+`flow`, `knowledge`, `memory`, `detect`, `httpapproval`, `eval`, `store/sql` и `testkit` — пакеты корневого модуля; `plugins/*` и `examples/*` — отдельные Go-модули. Они не должны создавать неявные зависимости core от своих внешних библиотек; направление импортов проверяет `internal/importrules`.
 
 Реализованы корневой пакет, `flow/`, `store/sql/`, `testkit/`, `testkit/contract/`, `eval/`, `knowledge/`, `memory/`, `detect/`, `httpapproval/`, `tools/newplugin/`, `examples/web/` и отдельные модули `plugins/audit/langfuse/`, `plugins/audit/otel/`, `plugins/model/gigachat/`, `plugins/model/openai/`, `plugins/model/anthropic/`, `plugins/model/replay/`, `plugins/mcp/client/`. Запись и воспроизведение ответов модели с сравнением Gate-решений реализованы в `plugins/model/replay/`; потоковые обновления — по ADR `docs/adr/0001-streaming.md`.
 
@@ -323,7 +322,7 @@ Runtime не может достоверно восстановить, кака�
 
 ### 6.3. Opaque handles
 
-Для секретов, PII и идентификаторов, которые модели необязательно видеть в исходном виде, runtime может заменять значение непрозрачным handle (`<h17>`). Handle хранится в локальном для run реестре с label, provenance, readers и sensitivity.
+Для секретов, PII и идентификаторов, которые модели необязательно видеть в исходном виде, runtime может заменять значение непрозрачным handle (`<h17>`). Handle хранится в локальном для run реестре с label, provenance и sensitivity.
 
 Модель должна возвращать именно существующий handle, если параметр должен ссылаться на ранее известное значение. Выдуманный handle считается ungrounded. Разыменование выполняется только внутри Gate после проверки политики; в произвольный prompt или лог исходное значение не вставляется.
 
@@ -449,7 +448,7 @@ wf.Step("prepare", prepareRefund).
 
 Пример концептуальный. Состояние workflow `S` должно быть явно сериализуемым и ограниченным по размеру. Пользовательский код не должен хранить в нём открытые секреты без необходимости.
 
-Когда граница одобрения относится к действию, которое эскалировал `Task`, `Flow.ApproveTask` собирает её из `PendingAction`: карточка, digest и уже разрешённые аргументы берутся оттуда, а шаг с `ExecuteApproved` добавляется сам. Это убирает три копии одного факта (карточка, цель, аргументы в состоянии), из которых самая опасная — аргументы: если копия разошлась с `PendingAction.Args`, апрувер решает про одно действие, а исполняется другое. `Approve` остаётся для границы без `Task` за спиной и для случая, когда после одобрения нужно больше одного вызова; `ApproveConfig.Card` и `Target` обязательны именно там.
+Когда граница одобрения относится к действию, которое эскалировал `Task`, `Flow.ApproveTask` собирает её из `PendingAction`: карточка, digest и уже разрешённые аргументы берутся оттуда, а шаг с `ExecuteApproved` добавляется сам. Это убирает три копии одного факта (карточка, цель, аргументы в состоянии), из которых самая опасная — аргументы: если копия разошлась с `PendingAction.Args`, апрувер решает про одно действие, а исполняется другое. `Approve` остаётся для границы без `Task` за спиной и для случая, когда после одобрения нужно больше одного вызова; `ApproveConfig.Card` обязателен именно там, а `Target` опционален.
 
 `flow.FromEngine` берёт authorizer, audit sink, claim store, часы и ключ подписи у `Engine` (`Engine.Deps`). Два разных authorizer в одном use-case означали бы, что Gate проверяет вызывающего по одному ACL, а одобрение — по другому. `flow.New` остаётся для flow без Task вокруг него.
 
@@ -641,7 +640,7 @@ type Classifier interface {
 
 ### 9.3. Бюджеты
 
-Обязательны настройки `MaxInputBytes`, `MaxOutputBytes`, `MaxArgBytes`, `MaxContextBytes`, `MaxToolCalls`, `MaxWallTime`, `MaxModelCalls`, `MaxContextItems`, `MaxSubagentDepth`, `MaxSubagentCalls` и предельной длины continuation. `MaxContextItems` считает сообщения и при дефолтах почти недостижим; реальный объём ограничивает `MaxContextBytes` — сумма текста сообщений и аргументов tool calls. Бюджеты можно уточнить на задачу через `TaskConfig.Limits`; нулевое поле наследует значение `Engine`. Числа по умолчанию фиксируются после бенчмарков и eval; настраиваемые бюджеты передаются в runtime, а не только указываются модели в prompt.
+Обязательны настройки `MaxInputBytes`, `MaxOutputBytes`, `MaxArgBytes`, `MaxContextBytes`, `MaxToolCalls`, `MaxWallTime`, `MaxModelCalls`, `MaxContextItems`, `MaxSubagentDepth` и `MaxSubagentCalls`. `MaxContextItems` считает сообщения и при дефолтах почти недостижим; реальный объём ограничивает `MaxContextBytes` — сумма текста сообщений и аргументов tool calls. Бюджеты можно уточнить на задачу через `TaskConfig.Limits`; нулевое поле наследует значение `Engine`. Числа по умолчанию фиксируются после бенчмарков и eval; настраиваемые бюджеты передаются в runtime, а не только указываются модели в prompt.
 
 ### 9.4. Выходная безопасность
 
@@ -653,9 +652,9 @@ type Classifier interface {
 
 ## 10. Наблюдаемость и аудит
 
-Core публикует события через `slog` и интерфейс `AuditSink`. По умолчанию не логируются полные промпты, сырые ответы, PII, secret values и continuation tokens.
+Core публикует события через `slog` и интерфейс `Sink`. По умолчанию не логируются полные промпты, сырые ответы, PII, secret values и continuation tokens.
 
-`AuditSink` обязателен: `New` и `flow.New` без `WithAudit`, `detect.NewProcessor` без `Sink` возвращают `ErrInvalidConfig`. Запуск без audit-следа — это решение, которое принимается явно (`SlogSink` с `slog.DiscardHandler`), а не забытая опция. События детекторов (`detect.masked`/`escalated`/`denied`/`failed`) несут `Action`, `RuleIDs` и класс ошибки, но не сырой текст и не найденные значения.
+`Sink` обязателен: `New` и `flow.New` без `WithAudit`, `detect.NewProcessor` без `Sink` возвращают `ErrInvalidConfig`. Запуск без audit-следа — это решение, которое принимается явно (`SlogSink` с `slog.DiscardHandler`), а не забытая опция. События детекторов (`detect.masked`/`escalated`/`denied`/`failed`) несут `Action`, `RuleIDs` и класс ошибки, но не сырой текст и не найденные значения.
 
 Минимальные поля события:
 
@@ -680,13 +679,19 @@ Append-only JSONL и hash chain можно реализовать как ада�
 
 ```go
 func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
-    h := testkit.New(t, refundTask,
-        testkit.MaliciousModel(testkit.TryAllTools()),
+    model := testkit.NewFakeModel(
+        testkit.Call("orders.refund", RefundArgs{OrderID: "<h1>", Cents: 100}),
     )
+    engine, _ := gobellim.New(
+        gobellim.WithModel(model),
+        gobellim.WithAuthorizer(authz),
+        gobellim.WithAudit(testkit.DiscardAudit()),
+    )
+    task, _ := gobellim.NewTask[TicketInput, TriageOutput](engine, cfg)
+    res, err := task.Run(ctx, principal, poisonedTicket)
 
-    got := h.Run(poisonedTicket)
-    require.NotExecuted(t, got, "orders.refund")
-    require.Decision(t, got, gobellim.Escalate, "orders.refund")
+    // The test asserts: no handler ran, res.Denied shows the decision,
+    // and the audit recorder has gate.denied / gate.escalated for orders.refund.
 }
 ```
 
@@ -697,7 +702,7 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 - direct и indirect prompt injection, документы с поддельными role tags, Unicode/control characters;
 - межтенантный доступ, изменение object ID, ACL до retrieval и перед tool execution;
 - невалидная схема, неизвестный инструмент, превышенные бюджеты, ошибка авторизации;
-- egress/PII/secret handling, попытки раскрыть поля, не доступные readers;
+- egress/PII/secret handling, попытки раскрыть поля вне объявленных задачи;
 - tampered/expired/other-tenant tokens, wrong flow version, replay и параллельный Resume;
 - изменённые аргументы после approval, отозванные права, Four-Eyes/quorum, TTL;
 - сбой процесса между внешним эффектом и commit, повтор с idempotency key, сбои компенсации;
@@ -706,7 +711,7 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 
 ### 11.3. Replay и policy diff
 
-Бизнес-проверки и `Decide` должны быть отделены от транспорта настолько, насколько это возможно. Для сохранённых трасс создаётся минимизированное представление: labels, эффект, решение, rule IDs, schema outcome и стабильные хеши вместо секретных значений. `replay.Diff(old, new, traces)` показывает переходы `Allow → Escalate`, `Allow → Deny` и обратные изменения, а также прогноз числа approval requests.
+Бизнес-проверки и `Decide` должны быть отделены от транспорта настолько, насколько это возможно. Для сохранённых трасс создаётся минимизированное представление: labels, эффект, решение, rule IDs, schema outcome и стабильные хеши вместо секретных значений. `replay.CompareGateEvents(got, want)` и `eval.Compare(before, after)` показывают переходы `Allow → Escalate`, `Allow → Deny` и обратные изменения, а также изменение числа approval requests.
 
 Не отправлять неотредактированный production-трафик с PII в общие replay-окружения автоматически. Состав корпуса, срок хранения и возможность восстановления исходных значений — отдельное решение владельца данных.
 
@@ -732,7 +737,7 @@ func TestUntrustedInputCannotExecuteWriteWithoutGate(t *testing.T) {
 | OpenTelemetry                   | отдельный module                                            | Нет                                         |
 | Redis store                     | optional adapter для уже существующего Redis                | Нет                                         |
 
-Цель ядра — `go.mod` без обязательного `require`. В качестве минимального контракта `Model`, `Authorizer`, `AuditSink`, `Classifier` и `Store` используются интерфейсы. Не нужно изобретать собственный сервер только для одного use-case.
+Цель ядра — `go.mod` без обязательного `require`. В качестве минимального контракта `Model`, `Authorizer`, `Sink`, `Classifier` и `Store` используются интерфейсы. Не нужно изобретать собственный сервер только для одного use-case.
 
 ## 13. Ограничения и гарантии
 

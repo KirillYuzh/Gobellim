@@ -903,3 +903,119 @@ func TestApproveTaskCardCarriesNoRawSecret(t *testing.T) {
 		t.Fatalf("replay ran the approved tool: %d executions", n)
 	}
 }
+
+type saverStore[S any] struct {
+	*mapStore[S]
+	saves atomic.Int32
+}
+
+func (s *saverStore[S]) Save(ctx context.Context, id string, susp flow.Suspension, st S) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.saves.Add(1)
+	s.put(id, susp, st)
+	return nil
+}
+
+func TestSaverSavesNextSuspensionAndReturnsNewCard(t *testing.T) {
+	ctx := context.Background()
+	wf, err := flow.New[state]("two-approvals",
+		flow.WithAuthorizer(testkit.AllowAll),
+		flow.WithAudit(testkit.DiscardAudit()),
+		flow.WithTTL(time.Hour),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := func(_ context.Context, p gobellim.Principal, _ state) (gobellim.Resource, error) {
+		return gobellim.Resource{Type: "order", ID: rawOrderID, TenantID: p.Tenant}, nil
+	}
+	wf.Approve("first", flow.ApproveConfig[state]{
+		Permission: "refund:approve",
+		Card: func(context.Context, gobellim.Principal, state) (gobellim.ApprovalCard, error) {
+			return gobellim.ApprovalCard{
+				Tool: cardToolName, Operation: gobellim.Write,
+				Args: []byte(`{"stage":"first"}`), Reason: "first approval",
+			}, nil
+		},
+		Target: target,
+	})
+	wf.Approve("second", flow.ApproveConfig[state]{
+		Permission: "refund:approve",
+		Card: func(context.Context, gobellim.Principal, state) (gobellim.ApprovalCard, error) {
+			return gobellim.ApprovalCard{
+				Tool: cardToolName, Operation: gobellim.Write,
+				Args: []byte(`{"stage":"second"}`), Reason: "second approval",
+			}, nil
+		},
+		Target: target,
+	})
+	var executed atomic.Int32
+	wf.Step("execute", func(_ context.Context, _ gobellim.Principal, s *state) error {
+		s.Executed = true
+		executed.Add(1)
+		return nil
+	})
+	if err := wf.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := wf.Run(ctx, requester(), state{Secret: stateSecret})
+	if err != nil || res.Status != flow.Suspended || res.Suspension == nil {
+		t.Fatalf("status = %v, suspension = %+v, err = %v", res.Status, res.Suspension, err)
+	}
+	if res.Suspension.Card.Step != "first" {
+		t.Fatalf("initial step = %q, want first", res.Suspension.Card.Step)
+	}
+	store := &saverStore[state]{mapStore: newMapStore[state]()}
+	store.put("appr-seq", *res.Suspension, res.State)
+	h, err := httpapproval.New(httpapproval.Config[state]{
+		Flow:         wf,
+		Store:        store,
+		Authenticate: authAs(approver()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := serve(h.Approve, newRequest(http.MethodPost, "appr-seq", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first approve status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	assertHeaders(t, rec)
+	assertOKKeys(t, rec)
+	assertNoSecrets(t, rec, stateSecret, res.Suspension.Nonce)
+	got := decodeOK(t, rec)
+	if got.Status != "suspended" || got.RunID != res.RunID || got.Card.Step != "second" || got.Card.Reason != "second approval" {
+		t.Fatalf("first approve response = %+v, want suspended with the second card", got)
+	}
+	if executed.Load() != 0 {
+		t.Fatalf("post-approval step ran %d times at the first boundary", executed.Load())
+	}
+	if store.saves.Load() != 1 {
+		t.Fatalf("saver calls = %d, want 1", store.saves.Load())
+	}
+	stored, storedState, found, err := store.Load(ctx, "appr-seq")
+	if err != nil || !found {
+		t.Fatalf("stored next suspension found=%v err=%v", found, err)
+	}
+	if stored.Card.Step != "second" || stored.Nonce == res.Suspension.Nonce {
+		t.Fatalf("stored suspension = %+v, want the second boundary with a fresh nonce", stored)
+	}
+	if storedState.Secret != stateSecret {
+		t.Fatalf("stored state = %+v, want preserved state", storedState)
+	}
+
+	rec = serve(h.Approve, newRequest(http.MethodPost, "appr-seq", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second approve status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	got = decodeOK(t, rec)
+	if got.Status != "done" || got.RunID != res.RunID || got.Card.Step != "second" {
+		t.Fatalf("second approve response = %+v, want done", got)
+	}
+	if executed.Load() != 1 {
+		t.Fatalf("post-approval step ran %d times, want 1", executed.Load())
+	}
+}

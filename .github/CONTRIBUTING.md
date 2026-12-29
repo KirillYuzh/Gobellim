@@ -30,32 +30,33 @@ The integration branch is `develop`; `main` holds releases. Branch from
 Requirements:
 
 - Go 1.24 or newer.
-- `gofumpt` and `golangci-lint` for the local gate. `make check` prints the
-  install command when either is missing.
+- `gofumpt` and `golangci-lint` for the local gate (`make verify`; the Makefile
+  falls back to `.bin/` when available).
 
 ## Local checks
 
 Run these before opening a pull request:
 
 ```sh
-make fmt      # gofumpt
-make check    # build, vet, test, ort vet, lint, docs links
+make fmt      # gofumpt across every module
+make verify   # format, build, vet, test (-race) and lint every module
 ```
 
-`make check` covers the core module and the optional modules (`mcp`,
-`webfetch`, `flow`, `eval`, `kittest`, `cmd`, `demo`, `scripts`). `make test`
-and `make lint` run only the test and lint parts.
+`make verify` walks every `go.mod` in the repository: the root module with its
+optional packages (`flow`, `knowledge`, `memory`, `detect`, `httpapproval`,
+`eval`, `store/sql`, `testkit`) and each plugin module under `plugins/*`.
+`make check` is the faster core-only gate (format, build, vet, test).
 
-CI also runs the race detector across all modules and the `-tags ort` type
-check. Neither is part of `make check`.
+CI runs `make verify`, which includes the race detector and golangci-lint.
 
 ## Tests and documentation
 
 - Tests use the standard library only.
-- `docs/` is the specification. If code and docs disagree, fix both in the same
-  change.
-- Exported API in published packages needs a godoc comment; `internal/apidoc`
-  enforces it.
+- `DESIGN.md` is the specification and `docs/` is the how-to layer. If code and
+  either agree differently, fix the code and documentation in the same change.
+- Exported API in published packages needs a godoc comment.
+- Security checks live in `SECURITY.md`, `internal/importrules` and
+  `internal/docscheck`; keep all three passing with `make verify`.
 
 ## Pull request lifecycle
 

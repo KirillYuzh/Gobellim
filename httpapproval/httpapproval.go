@@ -31,6 +31,13 @@ type Store[S any] interface {
 	Load(ctx context.Context, id string) (flow.Suspension, S, bool, error)
 }
 
+// Saver is the optional store capability used when approving one boundary
+// leads directly to another. Without it a second suspension cannot be stored,
+// and the handler refuses with 409 instead of returning the stale card.
+type Saver[S any] interface {
+	Save(ctx context.Context, id string, susp flow.Suspension, state S) error
+}
+
 // Config configures a Handler.
 type Config[S any] struct {
 	// Flow resumes the stored suspension. It brings the flow's authorizer and
@@ -165,6 +172,18 @@ func (h *Handler[S]) decide(w http.ResponseWriter, r *http.Request, v flow.Verdi
 	if err != nil {
 		writeError(w, statusFor(err))
 		return
+	}
+	if res.Status == flow.Suspended && res.Suspension != nil {
+		saver, ok := h.store.(Saver[S])
+		if !ok {
+			writeError(w, http.StatusConflict)
+			return
+		}
+		if err := saver.Save(ctx, id, *res.Suspension, res.State); err != nil {
+			writeError(w, http.StatusInternalServerError)
+			return
+		}
+		susp = *res.Suspension
 	}
 
 	body, err := json.Marshal(resultResponse{

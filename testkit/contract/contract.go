@@ -120,9 +120,9 @@ func checkResponse(t tester, label string, resp gobellim.Response) {
 		t.Errorf("contract: %s: FinishReason = %q, want one of %q, %q, %q, %q",
 			label, resp.FinishReason, gobellim.FinishStop, gobellim.FinishToolCalls, gobellim.FinishLength, gobellim.FinishOther)
 	}
-	if n := len(resp.Message.ToolCalls); n > 0 && resp.FinishReason != gobellim.FinishToolCalls {
-		t.Errorf("contract: %s: %d tool calls with FinishReason %q, want %q",
-			label, n, resp.FinishReason, gobellim.FinishToolCalls)
+	if n := len(resp.Message.ToolCalls); n > 0 && resp.FinishReason != gobellim.FinishToolCalls && resp.FinishReason != gobellim.FinishLength {
+		t.Errorf("contract: %s: %d tool calls with FinishReason %q, want %q or %q",
+			label, n, resp.FinishReason, gobellim.FinishToolCalls, gobellim.FinishLength)
 	}
 	if resp.FinishReason == gobellim.FinishToolCalls && len(resp.Message.ToolCalls) == 0 {
 		t.Errorf("contract: %s: FinishReason %q without tool calls", label, gobellim.FinishToolCalls)

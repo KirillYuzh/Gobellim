@@ -604,6 +604,12 @@ func withApprover(ctx context.Context, p gobellim.Principal) context.Context {
 	return context.WithValue(ctx, approverKey{}, p)
 }
 
+// withoutApprover clears an approval carried from a previous boundary: a new
+// approval step's callbacks must not see an approver before it has been decided.
+func withoutApprover(ctx context.Context) context.Context {
+	return context.WithValue(ctx, approverKey{}, nil)
+}
+
 // ApproverFrom returns the principal that approved the resume in flight. It is
 // absent during Run and during the steps before an approval boundary.
 func ApproverFrom(ctx context.Context) (gobellim.Principal, bool) {

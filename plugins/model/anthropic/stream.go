@@ -302,7 +302,9 @@ func (s *streamState) handle(event string, data []byte) (bool, error) {
 		}
 		finish := mapStopReason(s.stopReason)
 		if s.toolUseCount > 0 {
-			finish = gobellim.FinishToolCalls
+			if finish != gobellim.FinishLength {
+				finish = gobellim.FinishToolCalls
+			}
 		} else if finish == gobellim.FinishToolCalls {
 			finish = gobellim.FinishOther
 		}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -64,7 +65,11 @@ func TestNoInitBlankImportsOrReflectRegistration(t *testing.T) {
 			}
 		}
 		for _, imp := range src.file.Imports {
-			path := strings.Trim(imp.Path.Value, `"`)
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Errorf("%s: malformed import path %s: %v", src.rel, imp.Path.Value, err)
+				continue
+			}
 			if imp.Name != nil && imp.Name.Name == "_" {
 				t.Errorf("%s: blank import %s is forbidden; pass dependencies explicitly", src.rel, path)
 			}
