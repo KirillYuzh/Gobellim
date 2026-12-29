@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -91,8 +92,11 @@ func New(cfg Config) (*Model, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("anthropic: base URL must be an absolute http(s) URL")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("anthropic: base URL must not contain a query or fragment")
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("anthropic: base URL must use https outside loopback")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("anthropic: base URL must not contain credentials, query or fragment")
 	}
 	cfg.AnthropicVersion = strings.TrimSpace(cfg.AnthropicVersion)
 	if cfg.AnthropicVersion == "" {
@@ -114,6 +118,14 @@ func New(cfg Config) (*Model, error) {
 		cfg.HTTPClient = &http.Client{}
 	}
 	return &Model{cfg: cfg, client: cfg.HTTPClient}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Chat sends one request to the Messages API.
@@ -317,12 +329,15 @@ func appendBlocks(messages *[]apiMessage, role string, blocks []any) {
 // before any HTTP request is sent.
 func parseToolInput(args string) (json.RawMessage, error) {
 	raw := bytes.TrimSpace([]byte(args))
-	if len(raw) == 0 {
-		return nil, fmt.Errorf("arguments are empty")
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return json.RawMessage(`{}`), nil
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("arguments must be a JSON object")
+		// A rejected tool call is still part of the transcript. The provider
+		// needs an object in the assistant turn; the error itself is returned to
+		// the model in the matching tool_result.
+		return json.RawMessage(`{}`), nil
 	}
 	compact, err := json.Marshal(obj)
 	if err != nil {
@@ -424,7 +439,9 @@ func (m *Model) decode(ctx context.Context, resp *http.Response) (gobellim.Respo
 
 	finish := mapStopReason(out.StopReason)
 	if len(calls) > 0 {
-		finish = gobellim.FinishToolCalls
+		if finish != gobellim.FinishLength {
+			finish = gobellim.FinishToolCalls
+		}
 	} else if finish == gobellim.FinishToolCalls {
 		finish = gobellim.FinishOther
 	}

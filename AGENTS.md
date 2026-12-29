@@ -9,7 +9,7 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 1. `DESIGN.md` — threat model, invariants, API, workflow, roadmap.
 2. `README.md` — install, quickstart, the one call path.
 3. `docs/README.md` — task recipes.
-4. `examples/notebooks/README.md` — runnable, notebook-style scenarios.
+4. `examples/README.md` — local Docker Compose scenarios (not tracked in git).
 
 ## Rail checks and protocols
 
@@ -107,9 +107,10 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
   makes the tenant check pass by construction.
 - The core `go.mod` has no required dependencies. Do not add one without an ADR
   and a benchmark; put optional code in its own package or module.
-- `flow`, `store/sql`, `testkit`, `plugins/*` and `examples/*` are optional
-  packages of the same module. The root package must not import them.
-  `internal/importrules` enforces this.
+- `flow`, `knowledge`, `memory`, `detect`, `httpapproval`, `eval`, `store/sql`
+  and `testkit` are optional packages of the root module. `plugins/*` and
+  `examples/*` are separate Go modules. The root package must not import any
+  of them; `internal/importrules` enforces the package graph.
 - `flow.Store` has one method: `Claim`. Do not reintroduce `Commit`; `Claim`
   already consumes the nonce.
 - `flow.FromEngine` is the intended wiring when a flow resumes a `Task`: it shares
@@ -135,9 +136,10 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
   argument. A tag on the wrong side is `ErrInvalidConfig` at `NewTask`, never a
   silent no-op. `ref` and `sensitivity` are mutually exclusive: one makes a value
   addressable, the other limits disclosure.
-  `sensitivity` applies to strings and `[]string`. `time.Time`, `[]byte`, maps,
-  pointers and embedded structs without an explicit `json` name are rejected at
-  `NewTask`.
+  `sensitivity` applies to strings and `[]string` on task input and tool
+  arguments; a tool result field may also be `[]byte` or `map[string]string`.
+  `time.Time`, `[]byte`, maps, pointers and embedded structs without an explicit
+  `json` name are rejected as task input at `NewTask`.
 - `DESIGN.md` lists remaining P2 work (sealed continuation, policy migrations,
   quorum, compensation, editing approved arguments) that is not implemented. Do
   not claim it exists. Implemented P2 pieces are record/replay and decision diff
@@ -169,8 +171,7 @@ layer and must match the current code; if code and `DESIGN.md` disagree, fix bot
 | `testkit/`                 | fake model, authorizers, audit recorder                                                                |
 | `testkit/contract/`        | conformance checks for Model, StreamingModel, ClaimStore and Sink ports                                |
 | `tools/newplugin/`         | generator for new plugin modules under `plugins/<kind>/<name>`                                         |
-| `examples/app/`            | runnable HTTP example with mock data, GigaChat and approval flow                                       |
-| `examples/notebooks/`      | separate module: runnable notebook scenarios with mocks and GigaChat free tier                         |
+| `examples/`                | local (gitignored) Docker Compose demos: `web/` playground and `rag/` lab, each a separate module      |
 | `internal/importrules/`    | stdlib-only dependency, structure and documentation checks                                             |
 | `internal/docscheck/`      | documentation guard against retired API names                                                          |
 | `DESIGN.md`                | the specification                                                                                      |

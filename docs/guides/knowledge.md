@@ -1,35 +1,57 @@
-# Knowledge: retrieval и RAG
+# Knowledge и RAG
 
-`knowledge` превращает найденные фрагменты в `gobellim.Context`. Загрузка
-документов, нарезка на чанки, эмбеддинги и проверка прав на документы остаются
-в приложении. Пакет проверяет ответ ретривера, убирает секретные хиты, ограничивает
-объём контекста, пишет audit и отдаёт результат для `Task` или инструмента.
+Пакет `knowledge` превращает найденные фрагменты в `gobellim.Context`. Загрузка
+документов, нарезка на чанки, эмбеддинги и проверка прав на документы остаются в
+приложении. Пакет проверяет ответ вашего ретривера, убирает секретные хиты,
+ограничивает объём контекста, пишет audit и отдаёт результат для `Task` или
+инструмента модели.
+
+## Проблема
+
+RAG-пайплайн легко собрать так, что он будет протекать данными:
+
+- ретривер возвращает чанк другого tenant или документ, который пользователю не
+  положен;
+- в контекст модели попадает чанк с `Secret`;
+- модель видит структуру цитат и придумывает `DocumentID` и версию;
+- найденные фрагменты раздувают промпт сверх бюджета;
+- сырой текст запроса и чанков попадает в логи.
+
+`knowledge` не заменяет вашу базу, ACL и индексацию. Он задаёт контракт:
+приложение отдаёт хиты с tenant и sensitivity, а пакет проверяет их,
+фильтрует, ограничивает и возвращает два представления: `Context` для модели и
+`Citations` для приложения.
 
 ```mermaid
 flowchart LR
-    A["ваш Retriever<br/>SQL, ACL, tenant"] --> B["Pipeline.Retrieve"]
-    B --> C["проверка tenant<br/>и sensitivity"]
-    C --> D["Secret: исключить"]
-    D --> E["Context для модели<br/>и Citations для приложения"]
-    B --> F["audit:<br/>knowledge.retrieved / failed"]
+    A["ваш Retriever: SQL, ACL, tenant"] --> B["Pipeline.Retrieve"]
+    B --> C["проверка tenant и sensitivity"]
+    C --> D["Secret исключается"]
+    D --> E["Context для модели"]
+    D --> F["Citations для приложения"]
+    B --> G["audit: knowledge.retrieved или failed"]
 ```
 
-## Основные типы
+## Ключевые понятия
 
-| Тип или функция                                   | Назначение                                                                                                             |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.Query`                                 | запрос: `Text`, `Collection`, `TopK`, `Principal`                                                                      |
-| `knowledge.Hit`                                   | чанк: `ChunkID`, `DocumentID`, `Version`, `TenantID`, `Text`, `Source`, `Sensitivity`, `Score`, `Metadata`, `ParentID` |
-| `knowledge.Retriever`                             | интерфейс `Retrieve(ctx, Query) ([]Hit, error)`                                                                        |
-| `knowledge.Reranker`                              | интерфейс `Rerank(ctx, query, hits) ([]Hit, error)`                                                                    |
-| `knowledge.NewPipeline(retriever, sink, opts...)` | валидация, фильтрация, бюджет и audit                                                                                  |
-| `knowledge.Hybrid(rrfK, retrievers...)`           | объединение нескольких ретриверов через RRF                                                                            |
-| `knowledge.NewSearchTool(SearchConfig)`           | `OperationRead` инструмент для модели                                                                                  |
-| `knowledge.Result`                                | `{Context gobellim.Context, Citations []Citation}`                                                                     |
+| Тип или функция                                   | Назначение                                                                                                              |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.Query`                                 | Запрос: `Text`, `Collection`, `TopK`, `Principal`, `Filter`.                                                            |
+| `knowledge.Hit`                                   | Чанк: `ChunkID`, `DocumentID`, `Version`, `TenantID`, `Text`, `Source`, `Sensitivity`, `Score`, `Metadata`, `ParentID`. |
+| `knowledge.Retriever`                             | Интерфейс `Retrieve(ctx, Query) ([]Hit, error)`.                                                                        |
+| `knowledge.Reranker`                              | Интерфейс `Rerank(ctx, query, hits) ([]Hit, error)`.                                                                    |
+| `knowledge.NewPipeline(retriever, sink, opts...)` | Валидация, фильтрация, бюджет и audit.                                                                                  |
+| `knowledge.Hybrid(rrfK, retrievers...)`           | Объединение нескольких ретриверов через RRF.                                                                            |
+| `knowledge.NewSearchTool(SearchConfig)`           | `OperationRead` инструмент для модели.                                                                                  |
+| `knowledge.Result`                                | `{Context gobellim.Context, Citations []Citation}`.                                                                     |
 
-Опции `Pipeline`: `WithTopK(n)` (по умолчанию 5, диапазон 1..50),
-`WithMaxContextBytes(n)` (по умолчанию 32 KiB) и `WithReranker(r)`. `sink`
-обязателен; для теста без audit передайте
+Опции `Pipeline`:
+
+- `WithTopK(n)`: по умолчанию 5, диапазон 1..50;
+- `WithMaxContextBytes(n)`: по умолчанию 32 KiB;
+- `WithReranker(r)`.
+
+`sink` обязателен. Для теста без audit передайте
 `gobellim.SlogSink{Logger: slog.New(slog.DiscardHandler)}`.
 
 ## Sensitivity и ошибки
@@ -37,13 +59,13 @@ flowchart LR
 Нулевое значение `Sensitivity` это `Unclassified`. Pipeline его отклоняет и
 никогда не считает `Public`.
 
-| Значение                 | Поведение в `Pipeline`                                                |
-| ------------------------ | --------------------------------------------------------------------- |
-| `knowledge.Unclassified` | ошибка `ErrUnclassified`                                              |
-| `knowledge.Public`       | блок попадает в контекст модели                                       |
-| `knowledge.Internal`     | блок попадает в контекст с меткой `internal`                          |
-| `knowledge.Patterns`     | блок попадает в контекст; `Task` маскирует паттерны при отдаче модели |
-| `knowledge.Secret`       | хит исключается из `Context` и `Citations`                            |
+| Значение                 | Поведение в `Pipeline`                                                 |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `knowledge.Unclassified` | Ошибка `ErrUnclassified`.                                              |
+| `knowledge.Public`       | Блок попадает в контекст модели.                                       |
+| `knowledge.Internal`     | Блок попадает в контекст с меткой `internal`.                          |
+| `knowledge.Patterns`     | Блок попадает в контекст; `Task` маскирует паттерны при отдаче модели. |
+| `knowledge.Secret`       | Хит исключается из `Context` и `Citations`.                            |
 
 Каждый хит проверяется на непустой `ChunkID` и совпадение `TenantID` с
 `Query.Principal.Tenant`. Пустой tenant или чужой tenant даёт
@@ -58,6 +80,47 @@ flowchart LR
 Audit пишет `knowledge.retrieved` при успехе и `knowledge.failed` при ошибке.
 События несут `Collection`, число `Hits` и `ArgsDigest` (SHA-256 текста
 запроса). Сырой текст запроса, найденные чанки и секреты в события не попадают.
+
+## Обычный pipeline в коде приложения
+
+```go
+ret, err := pgknowledge.New(pgknowledge.Config{DB: db, Embed: embed})
+if err != nil {
+	return err
+}
+pipe, err := knowledge.NewPipeline(ret, auditSink,
+	knowledge.WithTopK(5),
+	knowledge.WithMaxContextBytes(16<<10),
+)
+if err != nil {
+	return err
+}
+
+res, err := pipe.Retrieve(ctx, knowledge.Query{
+	Text:       "условия возврата",
+	Collection: "kb",
+	Principal:  p,
+})
+if err != nil {
+	return err
+}
+```
+
+`res.Context` можно положить во входные данные задачи. У поля типа
+`gobellim.Context` не может быть тегов `gobellim`:
+
+```go
+type AnswerInput struct {
+	TicketID string `gobellim:"source=application,required"`
+	Context  gobellim.Context
+}
+```
+
+`Query.Filter` это точное совпадение по metadata, его задаёт приложение.
+`Pipeline` проверяет не более 16 записей, ключ до 128 байт и значение до
+1024 байт, затем передаёт фильтр ретриверу без изменений. Рецепты переносят
+`Filter` во все внутренние запросы вместе с `Collection` и `Principal`. Это не
+ACL: изоляция tenant по-прежнему проверяется по `Principal` и `Hit.TenantID`.
 
 ## PostgreSQL и pgvector: шаблон ретривера
 
@@ -226,50 +289,7 @@ func vectorLiteral(v []float32) string {
 использованием проверьте ACL-предикат, размерность `vector(N)` и план запроса с
 вашим индексом.
 
-## Рецепты
-
-### Обычный pipeline в коде приложения
-
-```go
-ret, err := pgknowledge.New(pgknowledge.Config{DB: db, Embed: embed})
-if err != nil {
-	return err
-}
-pipe, err := knowledge.NewPipeline(ret, auditSink,
-	knowledge.WithTopK(5),
-	knowledge.WithMaxContextBytes(16<<10),
-)
-if err != nil {
-	return err
-}
-
-res, err := pipe.Retrieve(ctx, knowledge.Query{
-	Text:       "условия возврата",
-	Collection: "kb",
-	Principal:  p,
-})
-if err != nil {
-	return err
-}
-```
-
-`res.Context` можно положить во входные данные задачи. У поля типа
-`gobellim.Context` не может быть тегов `gobellim`:
-
-```go
-type AnswerInput struct {
-	TicketID string `gobellim:"source=application,required"`
-	Context  gobellim.Context
-}
-```
-
-`Query.Filter` это точное совпадение по metadata, его задаёт приложение.
-`Pipeline` проверяет не более 16 записей, ключ до 128 байт и значение до
-1024 байт, затем передаёт фильтр ретриверу без изменений. Рецепты переносят
-`Filter` во все внутренние запросы вместе с `Collection` и `Principal`. Это не
-ACL: изоляция tenant по-прежнему проверяется по `Principal` и `Hit.TenantID`.
-
-### Гибридный поиск
+## Гибридный поиск
 
 `Hybrid` объединяет несколько ретриверов через reciprocal rank fusion. Сырые
 оценки backend игнорируются, считаются только позиции в списках. Дубликат
@@ -288,26 +308,26 @@ if err != nil {
 }
 ```
 
-### Продвинутые рецепты
+## Продвинутые рецепты
 
 `Rewrite`, `HyDE`, `Decompose` и `ParentChild` собирают существующий
 `Retriever` в более длинный шаг. Рецепт не вызывает модель и не делает скрытых
-запросов: переписывание, гипотетический документ и декомпозиция задаются узкими
-портами, которые приложение реализует отдельным ограниченным `Task`.
+запросов: переписывание, гипотетический документ и декомпозиция задаются
+узкими портами, которые приложение реализует отдельным ограниченным `Task`.
 
-| Порт                              | Метод                                            | Назначение                         |
-| --------------------------------- | ------------------------------------------------ | ---------------------------------- |
-| `knowledge.QueryRewriter`         | `Rewrite(ctx, query) (string, error)`            | переписать запрос                  |
-| `knowledge.HypotheticalGenerator` | `Hypothesize(ctx, query) (string, error)`        | построить гипотетический документ  |
-| `knowledge.QueryDecomposer`       | `Decompose(ctx, query) ([]string, error)`        | разбить запрос на подзапросы       |
-| `knowledge.ParentFetcher`         | `FetchParents(ctx, q, parentIDs) ([]Hit, error)` | получить родительские чанки батчем |
+| Порт                              | Метод                                            | Назначение                          |
+| --------------------------------- | ------------------------------------------------ | ----------------------------------- |
+| `knowledge.QueryRewriter`         | `Rewrite(ctx, query) (string, error)`            | Переписать запрос.                  |
+| `knowledge.HypotheticalGenerator` | `Hypothesize(ctx, query) (string, error)`        | Построить гипотетический документ.  |
+| `knowledge.QueryDecomposer`       | `Decompose(ctx, query) ([]string, error)`        | Разбить запрос на подзапросы.       |
+| `knowledge.ParentFetcher`         | `FetchParents(ctx, q, parentIDs) ([]Hit, error)` | Получить родительские чанки батчем. |
 
-| Рецепт                       | Конфиг              | Параметры                                                                             |
-| ---------------------------- | ------------------- | ------------------------------------------------------------------------------------- |
-| `knowledge.Rewrite(cfg)`     | `RewriteConfig`     | `Retriever`, `Rewriter`, `RRFK`, `MaxQueries`, `MaxQueryBytes`, `KeepOriginal`        |
-| `knowledge.HyDE(cfg)`        | `HyDEConfig`        | `Retriever`, `Generator`, `RRFK`, `MaxQueryBytes`, `MaxDocumentBytes`, `KeepOriginal` |
-| `knowledge.Decompose(cfg)`   | `DecomposeConfig`   | `Retriever`, `Decomposer`, `RRFK`, `MaxSubqueries`, `MaxQueryBytes`, `KeepOriginal`   |
-| `knowledge.ParentChild(cfg)` | `ParentChildConfig` | `Retriever`, `Fetcher`, `MaxParents`, `MaxParentBytes`                                |
+| Рецепт                       | Конфиг              | Параметры                                                                              |
+| ---------------------------- | ------------------- | -------------------------------------------------------------------------------------- |
+| `knowledge.Rewrite(cfg)`     | `RewriteConfig`     | `Retriever`, `Rewriter`, `RRFK`, `MaxQueries`, `MaxQueryBytes`, `KeepOriginal`.        |
+| `knowledge.HyDE(cfg)`        | `HyDEConfig`        | `Retriever`, `Generator`, `RRFK`, `MaxQueryBytes`, `MaxDocumentBytes`, `KeepOriginal`. |
+| `knowledge.Decompose(cfg)`   | `DecomposeConfig`   | `Retriever`, `Decomposer`, `RRFK`, `MaxSubqueries`, `MaxQueryBytes`, `KeepOriginal`.   |
+| `knowledge.ParentChild(cfg)` | `ParentChildConfig` | `Retriever`, `Fetcher`, `MaxParents`, `MaxParentBytes`.                                |
 
 `RRFK=0` берёт 60. Нулевые лимиты берут значения по умолчанию:
 `MaxQueries=2`, `MaxQueryBytes=2048`, `MaxSubqueries=8`, `MaxDocumentBytes=16 KiB`,
@@ -328,27 +348,27 @@ sensitivity дубликата.
 несколько детей с одним родителем дают один хит. Родители проверяются на tenant
 и sensitivity; sensitivity родителя поднимается до худшей sensitivity его
 детей и никогда не понижается. Отсутствующий, неизвестный или повторный родитель
-это `ErrInvalidQuery`; превышение `MaxParents` (до вызова) или суммарного
-размера текста родителей `MaxParentBytes` это `ErrBudget`.
+это `ErrInvalidQuery`; превышение `MaxParents` до вызова или суммарного размера
+текста родителей `MaxParentBytes` это `ErrBudget`.
 
-### Расширенные рецепты
+## Расширенные рецепты
 
 `MultiQuery`, `SelfQuery`, `Route`, `Compress`, `AutoMerge`, `Iterative`,
 `Corrective`, `Graph` и `Hopfield` собираются поверх того же `Retriever`.
 Порты реализует приложение через отдельный ограниченный `Task` или хранилище;
 рецепт не вызывает модель сам и не делает скрытых запросов.
 
-| Порт                        | Метод                                                     | Назначение                                      |
-| --------------------------- | --------------------------------------------------------- | ----------------------------------------------- |
-| `knowledge.QueryExpander`   | `Expand(ctx, query) ([]string, error)`                    | расширить запрос вариантами                     |
-| `knowledge.QueryPlanner`    | `Plan(ctx, query) (QueryPlan, error)`                     | уточнить текст и metadata-фильтр                |
-| `knowledge.QueryRouter`     | `Route(ctx, query) (string, error)`                       | выбрать маршрут поиска                          |
-| `knowledge.Compressor`      | `Compress(ctx, query, hits) ([]Hit, error)`               | сжать или отфильтровать текст хитов             |
-| `knowledge.FollowupPlanner` | `NextQuery(ctx, query, hits) (string, bool, error)`       | решить, нужен ли следующий раунд, и дать запрос |
-| `knowledge.HitGrader`       | `Grade(ctx, query, hits) ([]string, error)`               | выбрать ID релевантных хитов                    |
-| `knowledge.GraphExpander`   | `Expand(ctx, query, seeds) ([]Hit, error)`                | достать связанные хиты по seed-хитам            |
-| `knowledge.VectorEmbedder`  | `Embed(ctx, text) ([]float32, error)`                     | получить вектор текста                          |
-| `knowledge.ResidualQueryer` | `QueryFromResidual(ctx, query, residual) (string, error)` | построить запрос по невязке сети Хопфилда       |
+| Порт                        | Метод                                                     | Назначение                                       |
+| --------------------------- | --------------------------------------------------------- | ------------------------------------------------ |
+| `knowledge.QueryExpander`   | `Expand(ctx, query) ([]string, error)`                    | Расширить запрос вариантами.                     |
+| `knowledge.QueryPlanner`    | `Plan(ctx, query) (QueryPlan, error)`                     | Уточнить текст и metadata-фильтр.                |
+| `knowledge.QueryRouter`     | `Route(ctx, query) (string, error)`                       | Выбрать маршрут поиска.                          |
+| `knowledge.Compressor`      | `Compress(ctx, query, hits) ([]Hit, error)`               | Сжать или отфильтровать текст хитов.             |
+| `knowledge.FollowupPlanner` | `NextQuery(ctx, query, hits) (string, bool, error)`       | Решить, нужен ли следующий раунд, и дать запрос. |
+| `knowledge.HitGrader`       | `Grade(ctx, query, hits) ([]string, error)`               | Выбрать ID релевантных хитов.                    |
+| `knowledge.GraphExpander`   | `Expand(ctx, query, seeds) ([]Hit, error)`                | Достать связанные хиты по seed-хитам.            |
+| `knowledge.VectorEmbedder`  | `Embed(ctx, text) ([]float32, error)`                     | Получить вектор текста.                          |
+| `knowledge.ResidualQueryer` | `QueryFromResidual(ctx, query, residual) (string, error)` | Построить запрос по невязке сети Хопфилда.       |
 
 | Рецепт                      | Конфиг             | Параметры и значения по умолчанию                                                                                                                                                     |
 | --------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -387,12 +407,11 @@ planner только добавить фильтр из `AllowedFilters`: изм
 доборов, после чего списки объединяются RRF. Векторы запроса и хитов должны
 быть непустыми, конечными и одной размерности.
 
-Порты получают копии `Metadata` (и `Compressor`, `Planner`, `Grader`,
-`Expander`, `Reranker` не могут менять исходные хиты). В `Graph`, `Hopfield`,
-`Iterative` и `Corrective` ID чанка, хоть раз пришедший с `sensitivity=secret`,
-запоминается на весь вызов и никогда не возвращается, даже если на следующем
-шаге тот же ID пришёл как `public`. `Secret` хиты не передаются в порты и в
-`VectorEmbedder`.
+Порты получают копии `Metadata` (`Compressor`, `Planner`, `Grader`, `Expander`
+и `Reranker` не могут менять исходные хиты). В `Graph`, `Hopfield`, `Iterative`
+и `Corrective` ID чанка, хоть раз пришедший с `Sensitivity=Secret`, запоминается
+на весь вызов и никогда не возвращается, даже если на следующем шаге тот же ID
+пришёл как `Public`. `Secret` хиты не передаются в порты и в `VectorEmbedder`.
 
 Пример порта поверх отдельного `Task`:
 
@@ -427,7 +446,7 @@ func (w queryRewriter) Rewrite(ctx context.Context, query string) (string, error
 порт на запрос. `HypotheticalGenerator` и `QueryDecomposer` реализуются так же.
 `ParentFetcher` обычно идёт в базу приложения, а не в модель.
 
-### Инструмент для модели
+## Инструмент для модели
 
 ```go
 searchTool, err := knowledge.NewSearchTool(knowledge.SearchConfig{
@@ -454,7 +473,7 @@ task, err := gobellim.NewTask[AnswerInput, AnswerOutput](engine, gobellim.TaskCo
 `Resource{Type: "knowledge_collection", ID: Collection, TenantID: p.Tenant}`,
 так что `Authorizer` проверяет коллекцию и tenant. `Validate` отклоняет пустой
 запрос и запрос длиннее `MaxQueryBytes` (по умолчанию 2048 байт). Запрос модели
-проходит обычный Gate, включая привязку к tenant.
+проходит обычный `Gate`, включая привязку к tenant.
 
 ## Цитаты
 
@@ -481,12 +500,19 @@ response := Response{
 `Citation`. Поэтому она не может придумать `DocumentID`, версию или источник:
 приложение прикрепляет цитаты из `Result.Citations` к своему ответу.
 
-Хиты с `sensitivity=secret` не попадают ни в `Context`, ни в `Citations`.
-Блоки с `patterns` остаются в `Context` и маскируются при отправке модели.
-Audit хранит только коллекцию, число хитов и digest запроса, без текста чанков
-и без сырого запроса.
+Хиты с `Sensitivity=Secret` не попадают ни в `Context`, ни в `Citations`.
+Блоки с `Sensitivity=Patterns` остаются в `Context` и маскируются при отправке
+модели. Audit хранит только коллекцию, число хитов и digest запроса, без текста
+чанков и без сырого запроса.
 
 `knowledge.NewSearchTool` возвращает модели только `gobellim.Context` и не
 отдаёт `Citations`. Если ответ должен содержать цитаты, вызывайте
 `Pipeline.Retrieve` в коде приложения, как в примере выше, а не только через
 инструмент.
+
+## Дальше
+
+- [Контекст, знания и память: концепция](../concepts/context-and-memory.md)
+- [Memory](memory.md)
+- [Доверие, метки и handles](../concepts/trust-model.md)
+- [Reference: ограничения](../reference/limitations.md)

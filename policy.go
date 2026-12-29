@@ -160,6 +160,8 @@ const (
 	RuleApproved         = "approved"
 	RuleApprovalForged   = "approval-forged"
 	RuleApprovalDrift    = "approval-drift"
+	RuleApprovalExpired  = "approval-expired"
+	RuleApprovalReplay   = "approval-replay"
 	RuleUnknownTool      = "unknown-tool"
 	RuleInvalidArgs      = "invalid-args"
 	RuleBatchSuspended   = "batch-suspended"

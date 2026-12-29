@@ -263,6 +263,16 @@ func TestLoadContextErrors(t *testing.T) {
 			r.Scope.ThreadID = "th2"
 			return r
 		}(), want: ErrTenantMismatch},
+		{name: "wrong resource type", rec: func() Record {
+			r := testRecord("m1", History, Public, "RAW-TEXT")
+			r.Scope.ResourceType = "invoice"
+			return r
+		}(), want: ErrTenantMismatch},
+		{name: "missing resource type", rec: func() Record {
+			r := testRecord("m1", History, Public, "RAW-TEXT")
+			r.Scope.ResourceType = ""
+			return r
+		}(), want: ErrTenantMismatch},
 		{name: "wrong resource", rec: func() Record {
 			r := testRecord("m1", History, Public, "RAW-TEXT")
 			r.Scope.ResourceID = "d2"
@@ -377,6 +387,16 @@ func TestSearchContextValidationAndFiltering(t *testing.T) {
 		{name: "wrong thread", rec: func() Record {
 			r := testRecord("m1", Semantic, Public, secretText)
 			r.Scope.ThreadID = "th2"
+			return r
+		}(), want: ErrTenantMismatch},
+		{name: "wrong resource type", rec: func() Record {
+			r := testRecord("m1", Semantic, Public, secretText)
+			r.Scope.ResourceType = "invoice"
+			return r
+		}(), want: ErrTenantMismatch},
+		{name: "missing resource type", rec: func() Record {
+			r := testRecord("m1", Semantic, Public, secretText)
+			r.Scope.ResourceType = ""
 			return r
 		}(), want: ErrTenantMismatch},
 		{name: "wrong resource", rec: func() Record {

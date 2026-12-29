@@ -394,9 +394,9 @@ func (s *streamState) emitDone() error {
 		finish = gobellim.FinishToolCalls
 	case s.finishReason == "":
 		finish = gobellim.FinishStop
-	case s.startedCalls > 0:
+	case s.startedCalls > 0 && finish != gobellim.FinishLength:
 		finish = gobellim.FinishToolCalls
-	case finish == gobellim.FinishToolCalls:
+	case finish == gobellim.FinishToolCalls && s.startedCalls == 0:
 		finish = gobellim.FinishOther
 	}
 	return s.send(gobellim.StreamUpdate{

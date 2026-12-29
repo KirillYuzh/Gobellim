@@ -1,0 +1,323 @@
+# Custom Semgrep rules enforcing gobellim's invariants at review time.
+# These complement `make verify` (go vet, golangci-lint, internal/importrules)
+# by surfacing the same boundaries in editors, pre-commit and SARIF.
+#
+# Run locally:
+#   semgrep scan --config .semgrep.yml --metrics=off --error
+# With the curated registry packs (as in CI):
+#   semgrep scan --config .semgrep.yml --config p/golang --config p/security-audit --metrics=off --error
+rules:
+  - id: gobellim-core-no-optional-import
+    languages: [go]
+    severity: ERROR
+    message: |
+      The root gobellim package must not import optional package "$PKG".
+      Keep the core stdlib-only; optional packages are wired explicitly by the
+      application (flow.FromEngine shares the Engine's ports instead of core
+      importing flow).
+    metadata:
+      category: correctness
+      subcategory: architecture
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - internal/importrules/importrules_test.go
+    patterns:
+      - pattern: import "$PKG"
+      - metavariable-regex:
+          metavariable: $PKG
+          regex: ^github\.com/KirillYuzh/Gobellim/(flow|store/sql|testkit|knowledge|memory|detect|httpapproval|eval|plugins|examples)(/.*)?$
+    paths:
+      include:
+        - /*.go
+      exclude:
+        - "*_test.go"
+
+  - id: gobellim-new-requires-audit
+    languages: [go]
+    severity: ERROR
+    message: |
+      Engine/Flow constructors must include WithAudit(...). A missing audit
+      sink is ErrInvalidConfig; a test that ignores audit must pass an explicit
+      sink such as testkit.DiscardAudit(). flow.FromEngine inherits the
+      Engine's sink and is the intended wiring when a flow resumes a Task.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-778: Insufficient Logging"
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - engine.go
+        - flow/flow.go
+    patterns:
+      - pattern-either:
+          - pattern: gobellim.New($...ARGS)
+          - pattern: flow.New($...ARGS)
+          - pattern: flow.New[$T]($...ARGS)
+      - pattern-not: gobellim.New(..., gobellim.WithAudit(...), ...)
+      - pattern-not: flow.New(..., flow.WithAudit(...), ...)
+      - pattern-not: flow.New[$T](..., flow.WithAudit(...), ...)
+    paths:
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-no-sensitive-field-in-log
+    languages: [go]
+    severity: ERROR
+    message: |
+      Do not pass raw prompt text, executable arguments, approval nonces or
+      credentials to logs or printed output. Log digests and labels instead
+      (Event.ArgsDigest, Event.Sensitivity); audit events carry digests, not
+      values.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-532: Insertion of Sensitive Information into Log File"
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - audit.go
+        - approval.go
+    patterns:
+      - pattern-either:
+          - pattern: $LOG.$M(..., $OBJ.Prompt, ...)
+          - pattern: $LOG.$M(..., $OBJ.Args, ...)
+          - pattern: $LOG.$M(..., $OBJ.Nonce, ...)
+          - pattern: $LOG.$M(..., $OBJ.AuthKey, ...)
+          - pattern: $LOG.$M(..., $OBJ.APIKey, ...)
+          - pattern: $LOG.$M(..., $OBJ.Password, ...)
+      - metavariable-regex:
+          metavariable: $LOG
+          regex: ^(slog|log|fmt)$
+      - pattern-not: $LOG.$M(..., os.Args, ...)
+
+  - id: gobellim-tls-insecure-skip-verify-only-opt-in
+    languages: [go]
+    severity: ERROR
+    message: |
+      tls.Config{InsecureSkipVerify: true} disables certificate verification.
+      It is allowed only behind an explicit opt-in guard on an InsecureTLS
+      configuration field (for example `if cfg.InsecureTLS { ... }`), as in
+      the GigaChat adapter's documented opt-in.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-295: Improper Certificate Validation"
+      confidence: HIGH
+      references:
+        - plugins/model/gigachat/gigachat.go
+    patterns:
+      - pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+      - pattern-not-inside: |
+          if $CFG.InsecureTLS {
+            ...
+          }
+    paths:
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-unchecked-security-result
+    languages: [go]
+    severity: ERROR
+    message: |
+      Do not discard the error from Claim or Allowed. A failed claim or an
+      authorizer error must fail closed (Deny), never be treated as an allow.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-252: Unchecked Return Value"
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - gate.go
+        - flow/exec.go
+    patterns:
+      - pattern-either:
+          - pattern: $OK, _ := $STORE.Claim($...ARGS)
+          - pattern: $OK, _ = $STORE.Claim($...ARGS)
+          - pattern: $OK, _ := $AUTH.Allowed($...ARGS)
+          - pattern: $OK, _ = $AUTH.Allowed($...ARGS)
+    paths:
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-no-math-rand
+    languages: [go]
+    severity: ERROR
+    message: |
+      Use crypto/rand for nonces, run IDs and signing keys. math/rand is
+      predictable and must not generate security-sensitive values.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-338: Use of Cryptographically Weak Pseudo-Random Number Generator (PRNG)"
+      confidence: HIGH
+      references:
+        - task.go
+        - flow/flow.go
+    pattern-either:
+      - pattern: import "math/rand"
+      - pattern: import "math/rand/v2"
+    paths:
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-no-func-init
+    languages: [go]
+    severity: ERROR
+    message: |
+      func init() is forbidden: constructors must be called explicitly so
+      dependencies, policy and configuration are visible at the call site.
+    metadata:
+      category: correctness
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - internal/importrules/rails_test.go
+    pattern: |
+      func init() {
+        ...
+      }
+    paths:
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-no-blank-import
+    languages: [go]
+    severity: ERROR
+    message: |
+      Blank import "$PKG" is forbidden: pass dependencies explicitly instead
+      of relying on import side effects.
+    metadata:
+      category: correctness
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - internal/importrules/rails_test.go
+    pattern: import _ "$PKG"
+    paths:
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-gate-only-tool-run
+    languages: [go]
+    severity: ERROR
+    message: |
+      Tool handlers are executed only by the Gate in gate.go. Calling .run()
+      elsewhere bypasses tenant binding, grounding, Authorizer, Validate and
+      the operation ceiling; use Task.Run or Task.ExecuteApproved.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-284: Improper Access Control"
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - gate.go
+        - internal/importrules/rails_test.go
+    pattern: $X.run($...ARGS)
+    paths:
+      include:
+        - /*.go
+      exclude:
+        - gate.go
+        - "*_test.go"
+
+  - id: gobellim-root-no-time-now
+    languages: [go]
+    severity: ERROR
+    message: |
+      Use the injected clock instead of time.Now() in the root package.
+      time.Now is allowed only in claims.go and engine.go where the default
+      clock is configured; deterministic clocks are part of the security model.
+    metadata:
+      category: correctness
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - internal/importrules/rails_test.go
+    pattern: time.Now()
+    paths:
+      include:
+        - /*.go
+      exclude:
+        - claims.go
+        - engine.go
+        - "*_test.go"
+
+  - id: gobellim-plugins-no-reflect
+    languages: [go]
+    severity: ERROR
+    message: |
+      Plugins must not import reflect: registration and wiring stay explicit,
+      and a plugin must not resolve behavior from reflective names.
+    metadata:
+      category: correctness
+      subcategory: architecture
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - internal/importrules/rails_test.go
+    pattern: import "reflect"
+    paths:
+      include:
+        - /plugins/**/*.go
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-approval-card-no-raw-args
+    languages: [go]
+    severity: ERROR
+    message: |
+      ApprovalCard.Args is the masked view: secret fields are handles and
+      patterns are masked. Never copy c.raw or another executable argument
+      into a card, because an approver endpoint stores, renders and logs it.
+      Executable arguments stay in PendingAction.Args on the server.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - approval.go
+        - gate.go
+    pattern-either:
+      - pattern: "ApprovalCard{..., Args: $X.raw, ...}"
+      - pattern: "gobellim.ApprovalCard{..., Args: $X.raw, ...}"
+    paths:
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
+
+  - id: gobellim-httpapproval-no-body-decode
+    languages: [go]
+    severity: ERROR
+    message: |
+      httpapproval handlers accept an empty request body: the suspension,
+      workflow state and approval card are loaded by id from the server-side
+      Store. Never decode PendingAction, arguments, a nonce or a card from the
+      client request.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes"
+      confidence: HIGH
+      references:
+        - AGENTS.md
+        - httpapproval/httpapproval.go
+    pattern: json.NewDecoder($R.Body)
+    paths:
+      include:
+        - /httpapproval/**/*.go
+      exclude:
+        - "*_test.go"
+        - "**/*_test.go"
