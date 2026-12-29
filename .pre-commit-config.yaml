@@ -1,0 +1,44 @@
+# Pre-commit hooks for the gobellim repository.
+#
+# Install and run:
+#   pip install pre-commit
+#   pre-commit install
+#   pre-commit run --all-files
+#
+# Local hooks use tools already in PATH, matching CI versions:
+#   go install mvdan.cc/gofumpt@v0.7.0
+#   pip install semgrep==1.187.0
+# The gofumpt hook falls back to the checked-in .bin/gofumpt when present.
+# The gitleaks hook is a remote pre-commit hook; it needs network on first
+# install and downloads the pinned gitleaks binary.
+repos:
+  - repo: local
+    hooks:
+      - id: gofumpt
+        name: gofumpt
+        language: system
+        entry: >
+          bash -c 'set -eu; bin=$(command -v gofumpt 2>/dev/null || echo ./.bin/gofumpt); if [ ! -x "$bin" ] && ! command -v "$bin" >/dev/null 2>&1; then echo "gofumpt not installed: go install mvdan.cc/gofumpt@v0.7.0" >&2; exit 1; fi; out=$("$bin" -l "$@") || exit 1; if [ -n "$out" ]; then printf "%s\n" "$out"; echo "gofumpt: run gofumpt -w on the files above" >&2; exit 1; fi' --
+        files: \.go$
+        pass_filenames: true
+
+      - id: go-vet
+        name: go vet (changed modules)
+        language: system
+        entry: >
+          bash -c 'set -eu; dirs=""; for f in "$@"; do d=$(dirname "$f"); while [ "$d" != "." ] && [ ! -f "$d/go.mod" ]; do d=$(dirname "$d"); done; if [ -f "$d/go.mod" ]; then dirs="$dirs $d"; fi; done; for d in $(printf "%s\n" $dirs | sort -u); do echo "==> go vet $d"; (cd "$d" && go vet ./...) || exit 1; done' --
+        files: \.go$
+        pass_filenames: true
+
+      - id: semgrep
+        name: semgrep
+        language: system
+        entry: semgrep scan --config .semgrep.yml --metrics=off --error
+        files: \.go$
+        pass_filenames: false
+        require_serial: true
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.24.2
+    hooks:
+      - id: gitleaks
