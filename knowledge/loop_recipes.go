@@ -89,6 +89,7 @@ func (r *iterativeRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, erro
 	lists = append(lists, visible)
 	accumulated = mergeLoopAccumulated(accumulated, seen, visible)
 	accumulated = stripSecretIDs(accumulated, secretIDs)
+	seen = reindexHits(accumulated)
 
 	for hop := 0; hop < r.maxHops; hop++ {
 		plannerHits := stripSecretIDs(cloneHitsMetadata(accumulated), secretIDs)
@@ -103,7 +104,7 @@ func (r *iterativeRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, erro
 			return nil, err
 		}
 		if issued[next] {
-			return nil, fmt.Errorf("%w: iterative planner repeated query %q", ErrInvalidQuery, next)
+			return nil, fmt.Errorf("%w: iterative planner repeated its query", ErrInvalidQuery)
 		}
 		issued[next] = true
 
@@ -119,6 +120,7 @@ func (r *iterativeRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, erro
 		}
 		lists = append(lists, visible)
 		accumulated = stripSecretIDs(mergeLoopAccumulated(accumulated, seen, visible), secretIDs)
+		seen = reindexHits(accumulated)
 	}
 	if len(accumulated) == 0 {
 		return nil, nil
@@ -253,7 +255,7 @@ func (r *correctiveRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, err
 			return nil, err
 		}
 		if issued[rewritten] {
-			return nil, fmt.Errorf("%w: corrective rewriter repeated query %q", ErrInvalidQuery, rewritten)
+			return nil, fmt.Errorf("%w: corrective rewriter repeated its query", ErrInvalidQuery)
 		}
 		issued[rewritten] = true
 		currentQuery = rewritten
@@ -328,13 +330,23 @@ func cloneHitsMetadata(hits []Hit) []Hit {
 func mergeLoopAccumulated(acc []Hit, index map[string]int, hits []Hit) []Hit {
 	for _, h := range hits {
 		if i, ok := index[h.ChunkID]; ok {
-			if h.Sensitivity > acc[i].Sensitivity {
-				acc[i].Sensitivity = h.Sensitivity
+			if i < len(acc) && acc[i].ChunkID == h.ChunkID {
+				if h.Sensitivity > acc[i].Sensitivity {
+					acc[i].Sensitivity = h.Sensitivity
+				}
+				continue
 			}
-			continue
 		}
 		index[h.ChunkID] = len(acc)
 		acc = append(acc, h)
 	}
 	return acc
+}
+
+func reindexHits(hits []Hit) map[string]int {
+	index := make(map[string]int, len(hits))
+	for i, h := range hits {
+		index[h.ChunkID] = i
+	}
+	return index
 }

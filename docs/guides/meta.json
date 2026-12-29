@@ -1,0 +1,12 @@
+{
+  "title": "Guides",
+  "pages": [
+    "approvals",
+    "flows",
+    "approval-http",
+    "knowledge",
+    "memory",
+    "guardrails",
+    "models"
+  ]
+}

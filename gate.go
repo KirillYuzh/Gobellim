@@ -87,9 +87,9 @@ func (e *Engine) decide(ctx context.Context, p Principal, c *prepared) Decision 
 	}
 }
 
-// decideApproved re-runs every check except the operation ceiling. An approval
-// outside the model of this exact digest replaces the ceiling; it does not
-// replace tenant binding, RBAC/ACL, grounding or business validation.
+// decideApproved re-runs every check except the operation ceiling and grounding.
+// Grounding ran when the action escalated; after approval the arguments are
+// resolved values already bound to that digest by the approver's card.
 func (e *Engine) decideApproved(ctx context.Context, p Principal, c prepared) Decision {
 	if d := e.check(ctx, p, c, false); d != nil {
 		return *d

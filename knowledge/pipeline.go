@@ -172,16 +172,23 @@ func (p *Pipeline) Retrieve(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return fail(fmt.Errorf("knowledge: retrieve: %w", err))
 	}
+	worstByID := make(map[string]Sensitivity, len(hits))
 	for _, h := range hits {
 		if err := validateHit(h, q.Principal); err != nil {
 			return fail(err)
+		}
+		if h.Sensitivity > worstByID[h.ChunkID] {
+			worstByID[h.ChunkID] = h.Sensitivity
 		}
 	}
 
 	visible := make([]Hit, 0, len(hits))
 	for _, h := range hits {
-		if h.Sensitivity == Secret {
+		if worstByID[h.ChunkID] == Secret {
 			continue
+		}
+		if h.Sensitivity < worstByID[h.ChunkID] {
+			h.Sensitivity = worstByID[h.ChunkID]
 		}
 		visible = append(visible, h)
 	}

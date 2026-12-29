@@ -401,9 +401,44 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	}
 }
 
+const (
+	maxToolNameLen        = 128
+	maxToolDescriptionLen = 4096
+)
+
+// validateToolText bounds the untrusted fields that reach a model prompt as
+// tool metadata. A server may send an arbitrarily large or control-laden
+// description; only a bounded, printable one is kept.
+func validateToolText(name, description string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("%w: tool name is required", ErrInvalidConfig)
+	}
+	if len(name) > maxToolNameLen {
+		return fmt.Errorf("%w: tool name exceeds %d bytes", ErrBudget, maxToolNameLen)
+	}
+	for _, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return fmt.Errorf("%w: tool name contains an unsupported character", ErrInvalidConfig)
+	}
+	if len(description) > maxToolDescriptionLen {
+		return fmt.Errorf("%w: tool description exceeds %d bytes", ErrBudget, maxToolDescriptionLen)
+	}
+	for _, r := range description {
+		if r == '\n' || r == '\t' {
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: tool description contains a control character", ErrInvalidConfig)
+		}
+	}
+	return nil
+}
+
 func validateTool(wt wireTool, maxSchema int64) (Tool, error) {
-	if strings.TrimSpace(wt.Name) == "" {
-		return Tool{}, fmt.Errorf("%w: tools/list returned a tool without a name", ErrInvalidResponse)
+	if err := validateToolText(wt.Name, wt.Description); err != nil {
+		return Tool{}, fmt.Errorf("%w: tools/list: %w", ErrInvalidResponse, err)
 	}
 	schema := bytes.TrimSpace(wt.InputSchema)
 	if len(schema) == 0 || bytes.Equal(schema, []byte("null")) {

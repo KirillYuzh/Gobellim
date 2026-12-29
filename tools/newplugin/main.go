@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,8 +44,8 @@ func generate(root, module, kind, name string) error {
 	if module == "" {
 		module = defaultModule
 	}
-	if !nameRE.MatchString(name) {
-		return fmt.Errorf("invalid plugin name %q: use lowercase letters, digits and underscores", name)
+	if !nameRE.MatchString(name) || token.Lookup(name).IsKeyword() || name == "main" {
+		return fmt.Errorf("invalid plugin name %q: use a lowercase Go identifier that is not a keyword or main", name)
 	}
 	spec, ok := specFor(kind, name)
 	if !ok {
@@ -60,6 +61,12 @@ func generate(root, module, kind, name string) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 
 	rel, err := filepath.Rel(dir, root)
 	if err != nil {
@@ -79,7 +86,11 @@ func generate(root, module, kind, name string) error {
 			return err
 		}
 	}
-	return addFeatureMapRow(root, kind, name)
+	if err := addFeatureMapRow(root, kind, name); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func specFor(kind, name string) (pluginSpec, bool) {

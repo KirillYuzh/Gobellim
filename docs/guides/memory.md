@@ -1,63 +1,85 @@
-# Memory: история, рабочая и долгая память
+# Memory
 
-`memory` хранит записи с изоляцией по tenant, пользователю, потоку и ресурсу и
-возвращает несекретные записи как `gobellim.Context`. Хранилище реализует
-приложение. Пакет проверяет форму записей и границы scope и отбрасывает
-`Secret` из контекста модели; адаптер хранилища пишет audit без сырого текста.
+Пакет `memory` даёт типы и проверки для истории, рабочей и долгой памяти
+LLM-задачи. Хранилище реализует приложение. Пакет изолирует записи по tenant,
+пользователю, потоку и ресурсу, отбрасывает секреты из контекста модели и
+передаёт несекретные записи как `gobellim.Context`.
+
+## Проблема
+
+Если просто дописывать сообщения и факты в общий список и отправлять их модели,
+получаются три проблемы:
+
+- записи одного tenant или пользователя могут попасть в контекст другого;
+- сохранённый секрет уходит в промпт при следующем запросе;
+- модель может ссылаться на память как на доверенный факт, хотя это внешний
+  текст.
+
+`memory` закрывает общую часть: проверяет форму записей и границы `Scope`,
+фильтрует `Secret`, строит `Context` с меткой `Untrusted` и не позволяет модели
+самостоятельно выбрать tenant, `Kind` или `Sensitivity`.
 
 ```mermaid
 flowchart LR
-    A["Scope<br/>tenant, principal, thread, resource"] --> B["LoadContext / SearchContext"]
-    B --> C["Store или Searcher<br/>приложения"]
-    C --> D["проверка scope<br/>и фильтр Secret"]
-    D --> E["gobellim.Context<br/>Untrusted"]
+    A["Scope: tenant, principal, thread, resource"] --> B["LoadContext или SearchContext"]
+    B --> C["ваш Store или Searcher"]
+    C --> D["проверка scope и фильтр Secret"]
+    D --> E["gobellim.Context с меткой Untrusted"]
     E --> F["Task или memory.recall"]
 ```
 
 ## Типы и функции
 
-| Тип или функция        | Назначение                                                                                           |
-| ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| `memory.Scope`         | `TenantID`, `PrincipalID`, `ResourceType`, `ResourceID`, `ThreadID`                                  |
-| `memory.Record`        | запись: `ID`, `Scope`, `Kind`, `Text`, `Sensitivity`, `Source`, `CreatedAt`, `ExpiresAt`, `Metadata` |
-| `memory.Kind`          | `History`, `Working`, `Semantic`; нулевое значение отклоняется                                       |
-| `memory.Sensitivity`   | `Public`, `Internal`, `Patterns`, `Secret`; `Unclassified` отклоняется                               |
-| `memory.LoadQuery`     | `Kind` и `Limit`                                                                                     |
-| `memory.Store`         | `Append(ctx, Record)`, `Load(ctx, Scope, LoadQuery)`, `Delete(ctx, Scope, ids)`                      |
-| `memory.Searcher`      | `Search(ctx, Scope, query, topK) ([]Record, error)`                                                  |
-| `memory.Save`          | проверить запись и вызвать `Store.Append`                                                            |
-| `memory.LoadContext`   | загрузить записи вида `Kind` и собрать `gobellim.Context`                                            |
-| `memory.SearchContext` | найти записи через `Searcher` и собрать `gobellim.Context`                                           |
-| `memory.NewSearchTool` | `OperationRead` инструмент recall для модели                                                         |
+| Тип или функция        | Назначение                                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `memory.Scope`         | `TenantID`, `PrincipalID`, `ResourceType`, `ResourceID`, `ThreadID`.                                  |
+| `memory.Record`        | Запись: `ID`, `Scope`, `Kind`, `Text`, `Sensitivity`, `Source`, `CreatedAt`, `ExpiresAt`, `Metadata`. |
+| `memory.Kind`          | `History`, `Working`, `Semantic`; нулевое значение отклоняется.                                       |
+| `memory.Sensitivity`   | `Public`, `Internal`, `Patterns`, `Secret`; `Unclassified` отклоняется.                               |
+| `memory.LoadQuery`     | `Kind` и `Limit`.                                                                                     |
+| `memory.Store`         | `Append(ctx, Record)`, `Load(ctx, Scope, LoadQuery)`, `Delete(ctx, Scope, ids)`.                      |
+| `memory.Searcher`      | `Search(ctx, Scope, query, topK) ([]Record, error)`.                                                  |
+| `memory.Save`          | Проверить запись и вызвать `Store.Append`.                                                            |
+| `memory.LoadContext`   | Загрузить записи вида `Kind` и собрать `gobellim.Context`.                                            |
+| `memory.SearchContext` | Найти записи через `Searcher` и собрать `gobellim.Context`.                                           |
+| `memory.NewSearchTool` | `OperationRead` инструмент recall для модели.                                                         |
 
-`Scope.Validate` требует непустые `TenantID` и `PrincipalID`; ошибка это
-`ErrInvalidScope`. `Save` требует непустые `ID`, `Kind`, `Sensitivity` и `Text`,
-иначе `ErrInvalidRecord`. `LoadContext` проверяет, что каждая загруженная запись
-принадлежит тому же tenant и principal, а при заданных `ThreadID` или
-`ResourceID` совпадает с ними, и что `Kind` равен запрошенному. Нарушение даёт
-`ErrTenantMismatch` или `ErrInvalidRecord`. `SearchContext` проверяет tenant,
-principal, thread и resource, но `Kind` у записей может быть любым.
+Проверки:
 
-Лимиты: `LoadQuery.Limit` по умолчанию 50, максимум 500; `topK` в
-`SearchContext` по умолчанию 5, максимум 50. Отрицательные значения и значения
-выше максимума дают `ErrInvalidQuery`. Другие sentinels: `ErrInvalidConfig` при
-nil `Store`, `Searcher` или контексте.
+- `Scope.Validate` требует непустые `TenantID` и `PrincipalID`; ошибка это
+  `ErrInvalidScope`.
+- `Save` требует непустые `ID`, `Kind`, `Sensitivity` и `Text`; иначе
+  `ErrInvalidRecord`.
+- `LoadContext` проверяет, что каждая загруженная запись принадлежит тому же
+  tenant и principal, а при заданных `ThreadID` или `ResourceID` совпадает с
+  ними, и что `Kind` равен запрошенному. Нарушение даёт `ErrTenantMismatch` или
+  `ErrInvalidRecord`.
+- `SearchContext` проверяет tenant, principal, thread и resource, а `Kind` у
+  записей может быть любым.
+- `LoadQuery.Limit`: по умолчанию 50, максимум 500.
+- `topK` в `SearchContext`: по умолчанию 5, максимум 50.
+- Отрицательные значения и значения выше максимума дают `ErrInvalidQuery`.
+- `nil` `Store` или `Searcher` дают `ErrInvalidConfig`, а `nil` context —
+  `ErrInvalidQuery`.
 
 ## Что попадает в контекст модели
 
-`LoadContext` и `SearchContext` собирают `gobellim.Context` из записей. Записи с
-`sensitivity=secret` и пустым текстом пропускаются. Остальные блоки получают
-`Source` записи или `SourceRef{Kind: "memory", ID: rec.ID}` и sensitivity.
+`LoadContext` и `SearchContext` собирают `gobellim.Context` из записей:
 
-Все блоки `Context` имеют целостность `Untrusted`. `memory` не повышает доверие
-к сохранённому тексту и не делает его пригодным для `ground`: это внешние
-данные, даже если их когда-то записал пользователь. `Task` маскирует блоки с
-`sensitivity=patterns` при отправке модели и учитывает их в `TaskResult.Label`.
+- записи с `Sensitivity=Secret` и пустым текстом пропускаются;
+- остальные блоки получают `Source` записи или
+  `SourceRef{Kind: "memory", ID: rec.ID}` и sensitivity записи;
+- все блоки `Context` имеют целостность `Untrusted`.
+
+`memory` не повышает доверие к сохранённому тексту и не делает его пригодным
+для `ground`. Это внешние данные, даже если их когда-то записал пользователь.
+`Task` маскирует блоки с `Sensitivity=Patterns` при отправке модели и учитывает
+их в `TaskResult.Label`.
 
 `Sensitivity` записи выбирает приложение, а не модель. Не позволяйте аргументу
 инструмента задавать `sensitivity` или `tenant`.
 
-## PostgreSQL: таблица и обязанности адаптера
+## SQL и обязанности адаптера
 
 Пакет не содержит SQL-адаптера. Ниже компактная схема для `Store` и `Searcher`
 в приложении.
@@ -189,11 +211,10 @@ task, err := gobellim.NewTask[ReplyInput, ReplyOutput](engine, gobellim.TaskConf
 `thread:<id>`, `resource:<type>:<id>` или `principal:<userID>`. Scope в `Run`
 собирается из `p.Tenant`, `p.UserID` и настроек инструмента. Запрос модели
 проверяет `Validate`: пустая строка и строка длиннее `MaxQueryBytes` (по
-умолчанию 2048 байт) отклоняются, а вызов проходит обычный Gate.
+умолчанию 2048 байт) отклоняются, а вызов проходит обычный `Gate`.
 
 `NewSearchTool` отдаёт модели только `gobellim.Context` с несекретными
-записями. Если модель может менять память, это отдельный `Write` инструмент:
-`memory` не включает запись в помощник recall.
+записями. Запись памяти не входит в помощник recall.
 
 ## Запись из модели: отдельный Write через Gate
 
@@ -233,5 +254,11 @@ remember := gobellim.Tool[RememberArgs, RememberResult]{
 ```
 
 Храните событие записи в audit без текста: достаточно `ID`, scope, `Kind` и
-решения Gate. Сырой сохранённый текст уже живёт в вашей таблице и не должен
+решения `Gate`. Сырой сохранённый текст живёт в вашей таблице и не должен
 дублироваться в логах.
+
+## Дальше
+
+- [Контекст, знания и память: концепция](../concepts/context-and-memory.md)
+- [Knowledge и RAG](knowledge.md)
+- [Доверие, метки и handles](../concepts/trust-model.md)

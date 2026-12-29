@@ -12,7 +12,7 @@
 
 ## Checklist
 
-- [ ] `make check` passes.
+- [ ] `make verify` passes.
 - [ ] Tests use the standard library only.
 - [ ] Documentation in `docs/` matches the code.
 - [ ] The change does not weaken the permission-checked call path, skip the

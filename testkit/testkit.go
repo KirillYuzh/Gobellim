@@ -2,6 +2,7 @@
 package testkit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,7 +25,13 @@ func NewFakeModel(responses ...gobellim.Response) *FakeModel {
 }
 
 // Chat records the request and returns the next scripted response.
-func (m *FakeModel) Chat(_ context.Context, req gobellim.Request) (gobellim.Response, error) {
+func (m *FakeModel) Chat(ctx context.Context, req gobellim.Request) (gobellim.Response, error) {
+	if ctx == nil {
+		return gobellim.Response{}, fmt.Errorf("testkit: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return gobellim.Response{}, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, cloneRequest(req))
@@ -40,10 +47,17 @@ func (m *FakeModel) Chat(_ context.Context, req gobellim.Request) (gobellim.Resp
 // mutate a recorded call.
 func cloneRequest(req gobellim.Request) gobellim.Request {
 	out := req
-	out.Tools = append([]gobellim.ToolSpec(nil), req.Tools...)
+	out.JSONSchema = bytes.Clone(req.JSONSchema)
+	out.Tools = make([]gobellim.ToolSpec, len(req.Tools))
+	for i, tool := range req.Tools {
+		tool.Schema = bytes.Clone(tool.Schema)
+		out.Tools[i] = tool
+	}
 	out.Messages = make([]gobellim.Message, len(req.Messages))
 	for i, m := range req.Messages {
-		m.ToolCalls = append([]gobellim.ToolCall(nil), m.ToolCalls...)
+		calls := make([]gobellim.ToolCall, len(m.ToolCalls))
+		copy(calls, m.ToolCalls)
+		m.ToolCalls = calls
 		out.Messages[i] = m
 	}
 	return out
@@ -53,7 +67,11 @@ func cloneRequest(req gobellim.Request) gobellim.Request {
 func (m *FakeModel) Calls() []gobellim.Request {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]gobellim.Request(nil), m.calls...)
+	out := make([]gobellim.Request, len(m.calls))
+	for i, req := range m.calls {
+		out[i] = cloneRequest(req)
+	}
+	return out
 }
 
 // Remaining reports how many scripted responses are left.
