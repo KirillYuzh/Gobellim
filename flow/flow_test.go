@@ -236,15 +236,14 @@ func TestReplay(t *testing.T) {
 	}
 }
 
-func TestParallelResume(t *testing.T) {
+// Concurrent Resume of the same suspension is single-use: one caller wins and
+// executes the action, the other gets ErrReplay.
+func TestConcurrentResumeIsSingleUse(t *testing.T) {
 	store := NewMemStore()
-	f := buildFlow(perms(defaultPerms()), store)
-	res := suspended(t, f)
-
 	var executions atomic.Int32
-	// The execute step is the only one that writes, so count it by replacing
-	// the flow with a fresh one whose last step counts.
-	f2, err := New[refundState]("refund",
+	// The execute step is the only one that writes, so count it on a flow whose
+	// last step increments executions.
+	f, err := New[refundState]("refund",
 		WithAuthorizer(perms(defaultPerms())),
 		WithStore(store),
 		WithAudit(silentAudit{}),
@@ -253,12 +252,12 @@ func TestParallelResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f2.Step("prepare", func(_ context.Context, _ gobellim.Principal, s *refundState) error {
+	f.Step("prepare", func(_ context.Context, _ gobellim.Principal, s *refundState) error {
 		s.OrderID = "A-1042"
 		s.Cents = 4900
 		return nil
 	})
-	f2.Approve("manager", ApproveConfig[refundState]{
+	f.Approve("manager", ApproveConfig[refundState]{
 		Permission:       "refund:approve",
 		ActionPermission: "orders:refund",
 		TTL:              time.Hour,
@@ -273,11 +272,11 @@ func TestParallelResume(t *testing.T) {
 			return gobellim.Resource{Type: "order", ID: s.OrderID, TenantID: p.Tenant}, nil
 		},
 	})
-	f2.Step("execute", func(_ context.Context, _ gobellim.Principal, _ *refundState) error {
+	f.Step("execute", func(_ context.Context, _ gobellim.Principal, _ *refundState) error {
 		executions.Add(1)
 		return nil
 	})
-	res2 := suspended(t, f2)
+	res := suspended(t, f)
 
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
@@ -286,7 +285,7 @@ func TestParallelResume(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out, err := resume(context.Background(), f2, res2, approver("m-1"), VerdictApprove)
+			out, err := resume(context.Background(), f, res, approver("m-1"), VerdictApprove)
 			errs[i], statuses[i] = err, out.Status
 		}()
 	}
@@ -309,7 +308,6 @@ func TestParallelResume(t *testing.T) {
 	if got := executions.Load(); got != 1 {
 		t.Fatalf("executions = %d, want 1", got)
 	}
-	_ = res
 }
 
 func TestResumeRejectsForeignTenantTarget(t *testing.T) {

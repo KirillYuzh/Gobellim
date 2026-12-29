@@ -88,7 +88,7 @@ check fails CI instead of silently weakening the library.
 | a shared key needs a shared claim store             | `TestSharedApprovalKeyRequiresASharedClaimStore`, `TestWithSealerRequiresWithStore`                          |
 | result redaction is fail-closed                     | `TestResultRedactionCoversMapBytesAndString`, `TestSensitivityOnScalarResultIsRejected`, `FuzzRedactResult`  |
 | a cancelled approval keeps its nonce                | `TestCanceledApprovalDoesNotConsumeTheNonce`                                                                 |
-| an approval is single-use                           | `TestExecuteApprovedIsSingleUse`, `TestParallelResume`                                                       |
+| an approval is single-use                           | `TestExecuteApprovedIsSingleUse`, `TestConcurrentResumeIsSingleUse`                                          |
 | an approval target is tenant-bound                  | `TestResumeRejectsForeignTenantTarget`                                                                       |
 | a tampered card is rejected                         | `TestTamperedCard`                                                                                           |
 | durable recovery keeps the requester boundary       | `TestContinueRequiresSameRequester`                                                                          |

@@ -2,6 +2,7 @@ package gobellim_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +15,20 @@ import (
 )
 
 type secOut struct{ OK bool }
+
+// requireDenyRule fails unless the Gate denied the call with the expected rule.
+func requireDenyRule(t *testing.T, got gobellim.Decision, rule string) {
+	t.Helper()
+	if got.Kind != gobellim.Deny {
+		t.Fatalf("decision = %+v, want Deny %s", got, rule)
+	}
+	for _, id := range got.RuleIDs {
+		if id == rule {
+			return
+		}
+	}
+	t.Fatalf("decision rules = %v, want %q", got.RuleIDs, rule)
+}
 
 type nonGroundIn struct {
 	Secret string `gobellim:"required,sensitivity=secret"`
@@ -50,9 +65,10 @@ func TestHandleIsRejectedOutsideGroundField(t *testing.T) {
 	if executed != 0 {
 		t.Fatal("a handle in a non-ground field reached the tool")
 	}
-	if got := res.ToolCalls[0].Decision; got.Kind != gobellim.Deny || got.RuleIDs[0] != "ungrounded" {
-		t.Fatalf("decision = %+v, want Deny ungrounded", got)
+	if len(res.ToolCalls) == 0 {
+		t.Fatalf("tool calls = %+v, want a denied call", res.ToolCalls)
 	}
+	requireDenyRule(t, res.ToolCalls[0].Decision, gobellim.RuleUngrounded)
 }
 
 type sourceIn struct {
@@ -93,9 +109,10 @@ func TestGroundRejectsHandleFromAnotherField(t *testing.T) {
 	if executed != 0 {
 		t.Fatal("a handle from Email satisfied the OrderID ground field")
 	}
-	if got := res.ToolCalls[0].Decision; got.Kind != gobellim.Deny || got.RuleIDs[0] != "ungrounded" {
-		t.Fatalf("decision = %+v, want Deny ungrounded", got)
+	if len(res.ToolCalls) == 0 {
+		t.Fatalf("tool calls = %+v, want a denied call", res.ToolCalls)
 	}
+	requireDenyRule(t, res.ToolCalls[0].Decision, gobellim.RuleUngrounded)
 }
 
 type targetIn struct {
@@ -133,9 +150,10 @@ func TestWriteWithEmptyTargetIsDenied(t *testing.T) {
 	if executed != 0 {
 		t.Fatal("a write without a target executed")
 	}
-	if got := res.ToolCalls[0].Decision; got.Kind != gobellim.Deny || got.RuleIDs[0] != "target-unbound" {
-		t.Fatalf("decision = %+v, want Deny target-unbound", got)
+	if len(res.ToolCalls) == 0 {
+		t.Fatalf("tool calls = %+v, want a denied call", res.ToolCalls)
 	}
+	requireDenyRule(t, res.ToolCalls[0].Decision, gobellim.RuleTargetUnbound)
 }
 
 type redactArgs struct {
@@ -164,20 +182,74 @@ func TestResultRedactionCoversMapBytesAndString(t *testing.T) {
 		testkit.Call("customer.read", map[string]any{"Query": "x"}),
 		testkit.Reply(`{"OK":true}`),
 	)
-	task, err := gobellim.NewTask[redactArgs, secOut](newEngine(t, model, testkit.AllowAll, nil), gobellim.TaskConfig{
+	rec := &testkit.Recorder{}
+	task, err := gobellim.NewTask[redactArgs, secOut](newEngine(t, model, testkit.AllowAll, rec), gobellim.TaskConfig{
 		Name: "p", Instruction: "x", Tools: []gobellim.ToolDef{tool},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := task.Run(context.Background(), principal(), redactArgs{Query: "x"}); err != nil {
+	res, err := task.Run(context.Background(), principal(), redactArgs{Query: "x"})
+	if err != nil {
 		t.Fatal(err)
 	}
+	if res.Label.Sensitivity != gobellim.Secret {
+		t.Fatalf("result label sensitivity = %s, want secret", res.Label.Sensitivity)
+	}
+
 	calls := model.Calls()
-	payload := calls[len(calls)-1].Messages[len(calls[len(calls)-1].Messages)-1].Content
-	for _, secret := range []string{"MAP-SECRET", "BYTE-SECRET", "STRING-SECRET"} {
+	if len(calls) < 2 {
+		t.Fatalf("model calls = %d, want a tool result round trip", len(calls))
+	}
+	last := calls[len(calls)-1]
+	if len(last.Messages) == 0 {
+		t.Fatal("last model call has no messages")
+	}
+	payload := last.Messages[len(last.Messages)-1].Content
+	secrets := []string{"MAP-SECRET", "BYTE-SECRET", "STRING-SECRET"}
+	for _, secret := range secrets {
 		if strings.Contains(payload, secret) {
 			t.Fatalf("%s reached the model: %s", secret, payload)
+		}
+	}
+
+	var body struct {
+		M map[string]string `json:"M"`
+		B string            `json:"B"`
+		S string            `json:"S"`
+	}
+	if err := json.Unmarshal([]byte(payload), &body); err != nil {
+		t.Fatalf("tool message is not JSON: %v: %s", err, payload)
+	}
+	handles := []string{body.B, body.S}
+	for _, value := range body.M {
+		handles = append(handles, value)
+	}
+	if len(handles) != len(secrets) {
+		t.Fatalf("tool message handles = %v, want %d handles", handles, len(secrets))
+	}
+	seen := make(map[string]bool, len(handles))
+	for _, handle := range handles {
+		if !testHandleRE.MatchString(handle) {
+			t.Fatalf("tool message value = %q, want a <hN> handle: %s", handle, payload)
+		}
+		if seen[handle] {
+			t.Fatalf("tool message reused handle %q", handle)
+		}
+		seen[handle] = true
+	}
+
+	events := rec.Events()
+	if len(events) == 0 {
+		t.Fatal("no audit events recorded")
+	}
+	auditJSON, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range secrets {
+		if strings.Contains(string(auditJSON), secret) {
+			t.Fatalf("%s reached the audit sink: %s", secret, auditJSON)
 		}
 	}
 }
@@ -431,9 +503,10 @@ func TestTargetWithoutTenantIsDenied(t *testing.T) {
 	if executed != 0 {
 		t.Fatal("a write with an unbound target executed")
 	}
-	if got := res.ToolCalls[0].Decision; got.Kind != gobellim.Deny || got.RuleIDs[0] != "target-unbound" {
-		t.Fatalf("decision = %+v, want Deny target-unbound", got)
+	if len(res.ToolCalls) == 0 {
+		t.Fatalf("tool calls = %+v, want a denied call", res.ToolCalls)
 	}
+	requireDenyRule(t, res.ToolCalls[0].Decision, gobellim.RuleTargetUnbound)
 }
 
 // A shared signing key lets another replica accept a PendingAction. Without a

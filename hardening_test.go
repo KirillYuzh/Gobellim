@@ -10,22 +10,6 @@ import (
 	"github.com/KirillYuzh/Gobellim/testkit"
 )
 
-func argTool[T any](operation gobellim.Operation, run func(context.Context, gobellim.Principal, T) error) gobellim.Tool[T, readResult] {
-	return gobellim.Tool[T, readResult]{
-		Name:      "t.call",
-		Operation: operation,
-		Target: func(p gobellim.Principal, _ T) gobellim.Resource {
-			return gobellim.Resource{Type: "item", ID: "1", TenantID: p.Tenant}
-		},
-		Run: func(ctx context.Context, p gobellim.Principal, a T) (readResult, error) {
-			if err := run(ctx, p, a); err != nil {
-				return readResult{}, err
-			}
-			return readResult{}, nil
-		},
-	}
-}
-
 func TestCaseInsensitiveKeyCannotBypassGrounding(t *testing.T) {
 	executed := 0
 	tool := gobellim.Tool[refundArgs, refundResult]{
@@ -63,12 +47,10 @@ func TestCaseInsensitiveKeyCannotBypassGrounding(t *testing.T) {
 	if executed != 0 {
 		t.Fatalf("handler executed %d times, want 0", executed)
 	}
-	if len(res.ToolCalls) == 0 || res.ToolCalls[0].Decision.Kind != gobellim.Deny {
+	if len(res.ToolCalls) == 0 {
 		t.Fatalf("tool calls = %+v, want a denied call", res.ToolCalls)
 	}
-	if res.ToolCalls[0].Decision.RuleIDs[0] != gobellim.RuleInvalidArgs {
-		t.Fatalf("rules = %v, want %q", res.ToolCalls[0].Decision.RuleIDs, gobellim.RuleInvalidArgs)
-	}
+	requireDenyRule(t, res.ToolCalls[0].Decision, gobellim.RuleInvalidArgs)
 }
 
 func TestPointerResultSensitivityIsRedacted(t *testing.T) {
