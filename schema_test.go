@@ -211,8 +211,8 @@ func TestResolveHandles(t *testing.T) {
 	if !strings.Contains(string(out), "A-1042") {
 		t.Fatalf("resolved = %s", out)
 	}
-	if labels["OrderID"].Integrity != Trusted {
-		t.Fatalf("label = %v", labels["OrderID"].Integrity)
+	if labels["OrderID"].label.Integrity != Trusted {
+		t.Fatalf("label = %v", labels["OrderID"].label.Integrity)
 	}
 	if _, _, err := resolveHandles([]byte(`{"OrderID":"<h999>"}`), hs); !errors.Is(err, ErrUngrounded) {
 		t.Fatalf("fabricated handle err = %v, want ErrUngrounded", err)

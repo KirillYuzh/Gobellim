@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"reflect"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ type tagSpec struct {
 	oneof          []string
 	min            *float64
 	max            *float64
+	minRaw         string
+	maxRaw         string
 	sensitivity    Sensitivity
 	hasSensitivity bool
 	// ref makes a value addressable without labelling it confidential: the model
@@ -96,8 +99,10 @@ func parseTag(raw string) (tagSpec, error) {
 			}
 			if key == "min" {
 				s.min = &n
+				s.minRaw = val
 			} else {
 				s.max = &n
+				s.maxRaw = val
 			}
 		case "sensitivity":
 			if !hasVal {
@@ -177,15 +182,15 @@ func (f *fieldSchema) redact(value string, l Label, hs *handleSet) string {
 	if f.spec.ref {
 		// Addressable, not confidential: the model gets a handle and the value
 		// stays public in the card and the audit.
-		return hs.put(value, l)
+		return hs.putInput(value, l)
 	}
 	switch f.sensitivity() {
 	case Secret:
-		return hs.put(value, l)
+		return hs.putInput(value, l)
 	case Patterns:
-		return maskPatterns(value, l, hs)
+		return maskPatternsWith(escapeHandleLiterals(value), l, hs, true)
 	default:
-		return value
+		return escapeHandleLiterals(value)
 	}
 }
 
@@ -275,10 +280,18 @@ func buildStruct(t reflect.Type, depth int) (*structSchema, error) {
 		if isContextType(sf.Type) && sf.Tag.Get("gobellim") != "" {
 			return nil, fmt.Errorf("%w: %s.%s: gobellim tags are not allowed on a Context field", ErrInvalidConfig, t.Name(), sf.Name)
 		}
+		if strings.ContainsAny(jsonName, ".[]") {
+			return nil, fmt.Errorf("%w: %s.%s: JSON field name %q must not contain '.', '[' or ']'", ErrInvalidConfig, t.Name(), sf.Name, jsonName)
+		}
 		if _, dup := seen[jsonName]; dup {
 			return nil, fmt.Errorf("%w: %s has duplicate JSON field %q", ErrInvalidConfig, t, jsonName)
 		}
+		folded := strings.ToLower(jsonName)
+		if _, dup := seen[folded]; dup {
+			return nil, fmt.Errorf("%w: %s has case-insensitive duplicate JSON field %q", ErrInvalidConfig, t, jsonName)
+		}
 		seen[jsonName] = struct{}{}
+		seen[folded] = struct{}{}
 		spec, err := parseTag(sf.Tag.Get("gobellim"))
 		if err != nil {
 			return nil, fmt.Errorf("%s.%s: %w", t.Name(), sf.Name, err)
@@ -385,8 +398,8 @@ func nodeForType(t reflect.Type, spec tagSpec, depth int) (nodeResult, error) {
 			minItems = int(*spec.min)
 		}
 		if spec.max != nil {
-			if *spec.max < 0 || *spec.max != math.Trunc(*spec.max) {
-				return nodeResult{}, fmt.Errorf("%w: slice max must be a non-negative integer", ErrInvalidConfig)
+			if *spec.max < 0 || *spec.max != math.Trunc(*spec.max) || *spec.max > math.MaxInt32 {
+				return nodeResult{}, fmt.Errorf("%w: slice max must be a non-negative integer no larger than %d", ErrInvalidConfig, math.MaxInt32)
 			}
 			maxItems = int(*spec.max)
 		}
@@ -480,9 +493,9 @@ func (f *fieldSchema) validate(fv reflect.Value) error {
 		// held a resolved secret.
 		return fmt.Errorf("%w: %s is not one of %v", ErrInvalidArgs, f.jsonName, f.spec.oneof)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return checkRange(f.jsonName, float64(fv.Int()), f.spec)
+		return checkIntRange(f.jsonName, big.NewInt(fv.Int()), f.spec)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return checkRange(f.jsonName, float64(fv.Uint()), f.spec)
+		return checkIntRange(f.jsonName, new(big.Int).SetUint64(fv.Uint()), f.spec)
 	case reflect.Float32, reflect.Float64:
 		return checkRange(f.jsonName, fv.Float(), f.spec)
 	case reflect.Slice, reflect.Array:
@@ -493,7 +506,7 @@ func (f *fieldSchema) validate(fv reflect.Value) error {
 		if f.spec.max != nil && n > *f.spec.max {
 			return fmt.Errorf("%w: %s has %d items, max is %v", ErrInvalidArgs, f.jsonName, fv.Len(), *f.spec.max)
 		}
-		if fv.Len() > defaultMaxItems {
+		if f.spec.max == nil && fv.Len() > defaultMaxItems {
 			return fmt.Errorf("%w: %s has %d items, cap is %d", ErrInvalidArgs, f.jsonName, fv.Len(), defaultMaxItems)
 		}
 	}
@@ -506,6 +519,32 @@ func checkRange(name string, got float64, spec tagSpec) error {
 	}
 	if spec.max != nil && got > *spec.max {
 		return fmt.Errorf("%w: %s=%v is above max %v", ErrInvalidArgs, name, got, *spec.max)
+	}
+	return nil
+}
+
+// checkIntRange compares an integer against the tag literals without converting
+// it to float64, so values above 2^53 keep their exact boundary.
+func checkIntRange(name string, got *big.Int, spec tagSpec) error {
+	for _, bound := range []struct {
+		raw  string
+		text string
+		min  bool
+	}{{spec.minRaw, fmt.Sprint(spec.min), true}, {spec.maxRaw, fmt.Sprint(spec.max), false}} {
+		if bound.raw == "" {
+			continue
+		}
+		rat, ok := new(big.Rat).SetString(bound.raw)
+		if !ok {
+			continue
+		}
+		cmp := new(big.Rat).SetInt(got).Cmp(rat)
+		if bound.min && cmp < 0 {
+			return fmt.Errorf("%w: %s=%s is below min %s", ErrInvalidArgs, name, got, bound.raw)
+		}
+		if !bound.min && cmp > 0 {
+			return fmt.Errorf("%w: %s=%s is above max %s", ErrInvalidArgs, name, got, bound.raw)
+		}
 	}
 	return nil
 }
@@ -541,6 +580,9 @@ func decodeObject[T any](raw []byte, maxBytes int, strict bool) (T, error) {
 	if err := scanJSON(raw, maxJSONDepth); err != nil {
 		return out, err
 	}
+	if err := checkExactKeys(raw, reflect.TypeOf((*T)(nil)).Elem(), strict); err != nil {
+		return out, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if strict {
 		dec.DisallowUnknownFields()
@@ -552,6 +594,89 @@ func decodeObject[T any](raw []byte, maxBytes int, strict bool) (T, error) {
 		return out, fmt.Errorf("%w: trailing data", ErrInvalidArgs)
 	}
 	return out, nil
+}
+
+// checkExactKeys rejects a key that only matches a declared field under the
+// case-insensitive rules of encoding/json. DisallowUnknownFields does not
+// catch that, and a differently-cased duplicate can overwrite the grounded
+// value after the checks that inspected it.
+func checkExactKeys(raw []byte, t reflect.Type, strict bool) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidArgs, err)
+	}
+	return checkValueKeys(root, t, strict)
+}
+
+func checkValueKeys(v any, t reflect.Type, strict bool) error {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || v == nil {
+		return nil
+	}
+	if t == timeType || t.Implements(jsonMarshaler) {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		exact := make(map[string]reflect.Type, t.NumField())
+		folded := make(map[string]string, t.NumField())
+		for i := 0; i < t.NumField(); i++ {
+			sf := t.Field(i)
+			if sf.PkgPath != "" {
+				continue
+			}
+			name, skip := jsonFieldName(sf)
+			if skip {
+				continue
+			}
+			exact[name] = sf.Type
+			folded[strings.ToLower(name)] = name
+		}
+		for k, child := range m {
+			ft, ok := exact[k]
+			if !ok {
+				if want, hit := folded[strings.ToLower(k)]; hit {
+					return fmt.Errorf("%w: key %q does not match field name %q", ErrInvalidArgs, k, want)
+				}
+				if strict {
+					return fmt.Errorf("%w: unknown field %q", ErrInvalidArgs, k)
+				}
+				continue
+			}
+			if err := checkValueKeys(child, ft, strict); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		arr, ok := v.([]any)
+		if !ok {
+			return nil
+		}
+		for _, child := range arr {
+			if err := checkValueKeys(child, t.Elem(), strict); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		for _, child := range m {
+			if err := checkValueKeys(child, t.Elem(), strict); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func scanJSON(raw []byte, maxDepth int) error {
@@ -580,7 +705,7 @@ func scanValue(dec *json.Decoder, depth, maxDepth int) error {
 	}
 	switch d {
 	case '{':
-		seen := make(map[string]struct{})
+		seen := make(map[string]string)
 		for dec.More() {
 			keyTok, err := dec.Token()
 			if err != nil {
@@ -590,10 +715,11 @@ func scanValue(dec *json.Decoder, depth, maxDepth int) error {
 			if !ok {
 				return fmt.Errorf("%w: object key is not a string", ErrInvalidArgs)
 			}
-			if _, dup := seen[key]; dup {
-				return fmt.Errorf("%w: duplicate key %q", ErrInvalidArgs, key)
+			folded := strings.ToLower(key)
+			if prev, dup := seen[folded]; dup {
+				return fmt.Errorf("%w: duplicate key %q (matches %q)", ErrInvalidArgs, key, prev)
 			}
-			seen[key] = struct{}{}
+			seen[folded] = key
 			if err := scanValue(dec, depth+1, maxDepth); err != nil {
 				return err
 			}
@@ -614,9 +740,17 @@ func scanValue(dec *json.Decoder, depth, maxDepth int) error {
 	return nil
 }
 
+// resolvedLabel is a resolved handle's label plus whether the handle was
+// minted for a declared task input field. Only an input handle can ground an
+// argument; a tool result or context block with the same ID string must not.
+type resolvedLabel struct {
+	label Label
+	input bool
+}
+
 // resolveHandles replaces every exact handle reference in a JSON value with
 // the stored value and returns the labels of the resolved paths.
-func resolveHandles(raw []byte, hs *handleSet) ([]byte, map[string]Label, error) {
+func resolveHandles(raw []byte, hs *handleSet) ([]byte, map[string]resolvedLabel, error) {
 	if hs == nil || len(raw) == 0 {
 		return raw, nil, nil
 	}
@@ -629,7 +763,7 @@ func resolveHandles(raw []byte, hs *handleSet) ([]byte, map[string]Label, error)
 	if err := dec.Decode(&v); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidArgs, err)
 	}
-	labels := make(map[string]Label)
+	labels := make(map[string]resolvedLabel)
 	resolved, err := resolveValue(v, "", hs, labels)
 	if err != nil {
 		return nil, nil, err
@@ -641,7 +775,7 @@ func resolveHandles(raw []byte, hs *handleSet) ([]byte, map[string]Label, error)
 	return out, labels, nil
 }
 
-func resolveValue(v any, path string, hs *handleSet, labels map[string]Label) (any, error) {
+func resolveValue(v any, path string, hs *handleSet, labels map[string]resolvedLabel) (any, error) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, val := range x {
@@ -669,7 +803,7 @@ func resolveValue(v any, path string, hs *handleSet, labels map[string]Label) (a
 		if !ok {
 			return nil, fmt.Errorf("%w: unknown handle %s", ErrUngrounded, x)
 		}
-		labels[path] = e.label
+		labels[path] = resolvedLabel{label: e.label, input: e.fromInput}
 		return e.value, nil
 	default:
 		return v, nil
@@ -709,6 +843,18 @@ func (s *structSchema) checkOutputTags() error {
 		if isContextType(f.typ) {
 			return fmt.Errorf("%w: %s.%s: Context is not allowed in a task output", ErrInvalidConfig, s.typ, f.goName)
 		}
+		if f.spec.source != "" {
+			return fmt.Errorf("%w: %s.%s: source applies to a task input field, not to a task output field", ErrInvalidConfig, s.typ, f.goName)
+		}
+		if f.spec.ref {
+			return fmt.Errorf("%w: %s.%s: ref applies to a task input field, not to a task output field", ErrInvalidConfig, s.typ, f.goName)
+		}
+		if f.spec.ground {
+			return fmt.Errorf("%w: %s.%s: ground applies to a tool argument, not to a task output field", ErrInvalidConfig, s.typ, f.goName)
+		}
+		if f.spec.resolve && !resolvableOutputType(f.typ) {
+			return fmt.Errorf("%w: %s.%s: resolve applies to string and []string output fields", ErrInvalidConfig, s.typ, f.goName)
+		}
 		if f.nested != nil {
 			if err := f.nested.checkOutputTags(); err != nil {
 				return err
@@ -716,6 +862,17 @@ func (s *structSchema) checkOutputTags() error {
 		}
 	}
 	return nil
+}
+
+func resolvableOutputType(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.String:
+		return true
+	case reflect.Slice, reflect.Array:
+		return t.Elem().Kind() == reflect.String
+	default:
+		return false
+	}
 }
 
 func (s *structSchema) checkInputTags() error {
@@ -820,13 +977,13 @@ func (s *structSchema) groundBindings() []groundBinding {
 // A handle may appear only in a field tagged ground. A ground field must
 // contain a handle, and that handle must come from the declared source (the
 // argument path by default). A raw string never grounds an argument.
-func (s *structSchema) checkGrounding(handleLabels map[string]Label) (bool, error) {
-	for path, l := range handleLabels {
+func (s *structSchema) checkGrounding(handleLabels map[string]resolvedLabel) (bool, error) {
+	for path, h := range handleLabels {
 		f, ok := s.fieldByPath(path)
 		if !ok || !f.spec.ground {
 			return false, fmt.Errorf("%w: handle used in non-handle field %s", ErrUngrounded, path)
 		}
-		if err := groundSource(f, path, l); err != nil {
+		if err := groundSource(f, path, h); err != nil {
 			return false, err
 		}
 	}
@@ -877,18 +1034,29 @@ func (s *structSchema) fieldByPath(path string) (*fieldSchema, bool) {
 	return nil, false
 }
 
-func groundSource(f *fieldSchema, path string, l Label) error {
+func groundSource(f *fieldSchema, path string, h resolvedLabel) error {
 	if f.spec.groundSource == "any" {
+		if !h.input {
+			return fmt.Errorf("%w: handle for %s was not minted for a task input field", ErrUngrounded, path)
+		}
 		return nil
 	}
 	want := f.spec.groundSource
 	if want == "" {
 		want = path
 	}
-	if len(l.Sources) == 0 || l.Sources[0].ID != want {
-		return fmt.Errorf("%w: handle for %s came from %q, want %q", ErrUngrounded, path, sourceID(l), want)
+	if !h.input {
+		return fmt.Errorf("%w: handle for %s was not minted for a task input field", ErrUngrounded, path)
+	}
+	l := h.label
+	if len(l.Sources) == 0 || !inputSourceKind(l.Sources[0].Kind) || l.Sources[0].ID != want {
+		return fmt.Errorf("%w: handle for %s came from %q, want input field %q", ErrUngrounded, path, sourceID(l), want)
 	}
 	return nil
+}
+
+func inputSourceKind(kind string) bool {
+	return kind == "input" || kind == "principal" || kind == "application"
 }
 
 func sourceID(l Label) string {
@@ -933,6 +1101,11 @@ func (s *structSchema) prepareInput(in any, p Principal, hs *handleSet) (map[str
 		return nil, nil, Label{}, err
 	}
 	labels := make(map[string]Label)
+	// Reserve every handle-shaped literal in the input before minting anything:
+	// user text must never alias a handle that maps to a secret.
+	if hs != nil {
+		hs.reserveValue(rv)
+	}
 	// The model's own text is Derived: a schema constrains its shape, not its
 	// truth. Inputs can only lower that integrity and raise the sensitivity.
 	seen := Label{Integrity: Derived, Sources: []SourceRef{{Kind: "model"}}}

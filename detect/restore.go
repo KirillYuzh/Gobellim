@@ -183,6 +183,11 @@ func isWordString(s string) bool {
 
 // parsePlaceholderToken parses <TYPE_N>. The type may contain underscores, so
 // the last underscore separates it from the positive decimal index.
+// maxPlaceholderIndex bounds placeholder numbering. A literal with a larger
+// index is not a mapping token; treating it as one would overflow the counter
+// that allocates the next placeholder.
+const maxPlaceholderIndex = 1_000_000_000
+
 func parsePlaceholderToken(token string) (typ string, index int, ok bool) {
 	if len(token) < 5 || token[0] != '<' || token[len(token)-1] != '>' {
 		return "", 0, false
@@ -203,7 +208,7 @@ func parsePlaceholderToken(token string) (typ string, index int, ok bool) {
 		}
 	}
 	index, err := strconv.Atoi(digits)
-	if err != nil || index <= 0 {
+	if err != nil || index <= 0 || index > maxPlaceholderIndex {
 		return "", 0, false
 	}
 	return typ, index, true

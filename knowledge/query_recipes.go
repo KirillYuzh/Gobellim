@@ -205,8 +205,8 @@ func (s *selfQueryRetriever) Retrieve(ctx context.Context, q Query) ([]Hit, erro
 }
 
 func mergeSelfQueryFilter(existing, planned map[string]string, allowed map[string]struct{}, maxEntries, maxValueBytes int) (map[string]string, error) {
-	if len(planned) > maxEntries {
-		return nil, fmt.Errorf("%w: self-query: planner filter has %d entries, limit %d", ErrBudget, len(planned), maxEntries)
+	if len(existing)+len(planned) > maxEntries {
+		return nil, fmt.Errorf("%w: self-query produced %d filter entries in total, limit %d", ErrBudget, len(existing)+len(planned), maxEntries)
 	}
 	merged := make(map[string]string, len(existing)+len(planned))
 	for key, value := range existing {

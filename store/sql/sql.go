@@ -28,10 +28,14 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
-var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	identRE       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	placeholderRE = regexp.MustCompile(`^(?:\?|\$[0-9]+|:[A-Za-z_][A-Za-z0-9_]*|@[A-Za-z_][A-Za-z0-9_]*)$`)
+)
 
 // Execer is the subset of *sql.DB the store needs. *sql.DB satisfies it.
 type Execer interface {
@@ -68,6 +72,11 @@ func Table(name string) Option {
 func Placeholder(fn func(int) string) Option {
 	return func(s *Store) error {
 		if fn != nil {
+			for i := 1; i <= 2; i++ {
+				if p := fn(i); !placeholderRE.MatchString(p) {
+					return fmt.Errorf("sqlstore: placeholder %d produced unsafe text %q", i, p)
+				}
+			}
 			s.placeholder = fn
 		}
 		return nil
@@ -80,6 +89,12 @@ func Placeholder(fn func(int) string) Option {
 // empty clause with InsertPrefix("INSERT IGNORE").
 func ConflictClause(sql string) Option {
 	return func(s *Store) error {
+		if sql != "" {
+			if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sql)), "ON CONFLICT") ||
+				strings.ContainsAny(sql, ";\x00") || strings.Contains(sql, "--") || strings.Contains(sql, "/*") {
+				return fmt.Errorf("sqlstore: invalid conflict clause %q", sql)
+			}
+		}
 		s.conflict = sql
 		return nil
 	}
@@ -123,9 +138,13 @@ func New(db Execer, opts ...Option) (*Store, error) {
 // duplicate nonce is (false, nil); a database error is (false, err), which the
 // workflow treats as a failed claim.
 func (s *Store) Claim(ctx context.Context, nonce string, expiresAt time.Time) (bool, error) {
+	p1, p2 := s.placeholder(1), s.placeholder(2)
+	if !placeholderRE.MatchString(p1) || !placeholderRE.MatchString(p2) {
+		return false, fmt.Errorf("sqlstore: placeholder produced unsafe text")
+	}
 	query := fmt.Sprintf(
 		"%s INTO %s (nonce, expires_at) VALUES (%s, %s)",
-		s.insert, s.table, s.placeholder(1), s.placeholder(2),
+		s.insert, s.table, p1, p2,
 	)
 	if s.conflict != "" {
 		query += " " + s.conflict
@@ -151,7 +170,11 @@ func (s *Store) Prune(ctx context.Context, before time.Time) error {
 	if before.IsZero() {
 		before = time.Now().UTC()
 	}
-	query := fmt.Sprintf("DELETE FROM %s WHERE expires_at < %s", s.table, s.placeholder(1))
+	p1 := s.placeholder(1)
+	if !placeholderRE.MatchString(p1) {
+		return fmt.Errorf("sqlstore: placeholder produced unsafe text")
+	}
+	query := fmt.Sprintf("DELETE FROM %s WHERE expires_at < %s", s.table, p1)
 	_, err := s.db.ExecContext(ctx, query, before)
 	return err
 }

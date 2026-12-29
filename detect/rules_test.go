@@ -368,6 +368,100 @@ func TestRestorerStreamingSplitAndFlush(t *testing.T) {
 	}
 }
 
+func TestBuiltinIBANMatchesLowercase(t *testing.T) {
+	rs, err := NewBuiltinRuleset()
+	if err != nil {
+		t.Fatalf("NewBuiltinRuleset: %v", err)
+	}
+	for _, text := range []string{
+		"iban gb82 west 1234 5698 7654 32",
+		"iban gb82west12345698765432",
+		"iban GB82 west 1234 5698 7654 32",
+	} {
+		t.Run(text, func(t *testing.T) {
+			masked, err := rs.Mask(context.Background(), text)
+			if err != nil {
+				t.Fatalf("Mask: %v", err)
+			}
+			if !strings.Contains(masked.Text, "<IBAN_1>") {
+				t.Fatalf("Mask(%q) = %q, want <IBAN_1>; rules=%v", text, masked.Text, masked.RuleIDs)
+			}
+			if len(masked.RuleIDs) != 1 || masked.RuleIDs[0] != "pii.fin.iban" {
+				t.Fatalf("rule IDs = %v, want [pii.fin.iban]", masked.RuleIDs)
+			}
+			if got := masked.Mapping.Restore(masked.Text); got != text {
+				t.Fatalf("Restore(Mask(text)) = %q, want %q", got, text)
+			}
+		})
+	}
+}
+
+func TestRuleKeywordsFilterMatches(t *testing.T) {
+	rs := mustRuleset(t, Rule{
+		ID:       "kw.invoice-token",
+		Name:     "kw.invoice-token",
+		DataType: Custom,
+		Regex:    `TOK-[0-9]{4}`,
+		Keywords: []string{"invoice"},
+		Masking:  Masking{Placeholder: "TOKEN"},
+	})
+	ctx := context.Background()
+	for _, text := range []string{"TOK-1234", "no keyword TOK-5678"} {
+		masked, err := rs.Mask(ctx, text)
+		if err != nil {
+			t.Fatalf("Mask(%q): %v", text, err)
+		}
+		if masked.Text != text || len(masked.RuleIDs) != 0 {
+			t.Fatalf("Mask(%q) = %q rules=%v, want no match without keyword", text, masked.Text, masked.RuleIDs)
+		}
+	}
+	for _, text := range []string{"invoice TOK-1234", "INVOICE TOK-5678"} {
+		masked, err := rs.Mask(ctx, text)
+		if err != nil {
+			t.Fatalf("Mask(%q): %v", text, err)
+		}
+		if !strings.Contains(masked.Text, "<TOKEN_1>") {
+			t.Fatalf("Mask(%q) = %q, want <TOKEN_1>", text, masked.Text)
+		}
+		if len(masked.RuleIDs) != 1 || masked.RuleIDs[0] != "kw.invoice-token" {
+			t.Fatalf("rule IDs = %v, want [kw.invoice-token]", masked.RuleIDs)
+		}
+		if got := masked.Mapping.Restore(masked.Text); got != text {
+			t.Fatalf("Restore(Mask(text)) = %q, want %q", got, text)
+		}
+	}
+}
+
+func TestPlaceholderIndexBound(t *testing.T) {
+	t.Run("restore rejects oversized index", func(t *testing.T) {
+		m := &Mapping{values: map[string]string{
+			"<P_1000000000>": "at-bound",
+			"<P_1000000001>": "over-bound",
+			"<P_1>":          "small",
+		}}
+		got := m.Restore("<P_1000000001> <P_1000000000> <P_1>")
+		want := "<P_1000000001> at-bound small"
+		if got != want {
+			t.Fatalf("Restore = %q, want %q", got, want)
+		}
+	})
+	t.Run("mask ignores oversized literal when numbering", func(t *testing.T) {
+		rs := mustRuleset(t, emailRule())
+		text := "pre <EMAIL_1000000001> alice@example.com"
+		masked, err := rs.Mask(context.Background(), text)
+		if err != nil {
+			t.Fatalf("Mask: %v", err)
+		}
+		want := "pre <EMAIL_1000000001> <EMAIL_1>"
+		if masked.Text != want {
+			t.Fatalf("masked = %q, want %q", masked.Text, want)
+		}
+		if got := masked.Mapping.Restore(masked.Text); got != text {
+			t.Fatalf("Restore = %q, want %q", got, text)
+		}
+	})
+}
+
 func TestRulesetMaskContextCanceled(t *testing.T) {
 	rs := mustRuleset(t, emailRule())
 	ctx, cancel := context.WithCancel(context.Background())

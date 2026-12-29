@@ -34,6 +34,10 @@ var (
 // bodies and tokens never appear in errors.
 func (m *Model) Stream(ctx context.Context, req gobellim.Request) iter.Seq2[gobellim.StreamUpdate, error] {
 	return func(yield func(gobellim.StreamUpdate, error) bool) {
+		if ctx == nil {
+			yield(gobellim.StreamUpdate{}, fmt.Errorf("gigachat: nil context"))
+			return
+		}
 		if err := ctx.Err(); err != nil {
 			yield(gobellim.StreamUpdate{}, err)
 			return
@@ -223,11 +227,11 @@ func (p *streamParser) chunk(data string) error {
 		p.model = chunk.Model
 	}
 	if chunk.Usage != nil {
-		p.usage = gobellim.Usage{
-			PromptTokens:     chunk.Usage.PromptTokens,
-			CompletionTokens: chunk.Usage.CompletionTokens,
-			TotalTokens:      chunk.Usage.TotalTokens,
+		usage, err := normalizeUsage(chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens, chunk.Usage.TotalTokens)
+		if err != nil {
+			return err
 		}
+		p.usage = usage
 		p.usageSet = true
 	}
 	if len(chunk.Choices) == 0 {

@@ -24,6 +24,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -79,12 +81,24 @@ func New(cfg Config) (*Model, error) {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL
 	}
-	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
+	baseURL, err := normalizeURL(cfg.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("gigachat: base URL: %w", err)
+	}
+	cfg.BaseURL = baseURL
 	if cfg.OAuthURL == "" {
 		cfg.OAuthURL = defaultOAuth
 	}
+	oauthURL, err := normalizeURL(cfg.OAuthURL)
+	if err != nil {
+		return nil, fmt.Errorf("gigachat: oauth URL: %w", err)
+	}
+	cfg.OAuthURL = oauthURL
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
+	}
+	if cfg.InsecureTLS && cfg.HTTPClient != nil {
+		return nil, fmt.Errorf("gigachat: InsecureTLS cannot be combined with a custom HTTPClient")
 	}
 	if cfg.HTTPClient == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -99,7 +113,36 @@ func New(cfg Config) (*Model, error) {
 
 // Chat sends one request to GigaChat. It retries 429 and 5xx with a bounded
 // backoff, and re-authenticates once on 401.
+func normalizeURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", fmt.Errorf("must be an absolute http(s) URL")
+	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return "", fmt.Errorf("must use https outside loopback")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("must not contain credentials, query or fragment")
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (m *Model) Chat(ctx context.Context, req gobellim.Request) (gobellim.Response, error) {
+	if ctx == nil {
+		return gobellim.Response{}, fmt.Errorf("gigachat: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return gobellim.Response{}, err
+	}
 	body, err := m.encode(req)
 	if err != nil {
 		return gobellim.Response{}, err
@@ -202,21 +245,44 @@ func (m *Model) decode(resp *http.Response) (gobellim.Response, error) {
 	finish := mapFinish(choice.FinishReason)
 	if fc := choice.Message.FunctionCall; fc != nil && fc.Name != "" {
 		msg.ToolCalls = []gobellim.ToolCall{{ID: newID("call_"), Name: fc.Name, Args: fc.argumentsString()}}
-		finish = gobellim.FinishToolCalls
+		if finish != gobellim.FinishLength {
+			finish = gobellim.FinishToolCalls
+		}
+	} else if finish == gobellim.FinishToolCalls {
+		finish = gobellim.FinishOther
+	}
+	usage, err := normalizeUsage(cr.Usage.PromptTokens, cr.Usage.CompletionTokens, cr.Usage.TotalTokens)
+	if err != nil {
+		return gobellim.Response{}, err
 	}
 	return gobellim.Response{
-		Message: msg,
-		Usage: gobellim.Usage{
-			PromptTokens:     cr.Usage.PromptTokens,
-			CompletionTokens: cr.Usage.CompletionTokens,
-			TotalTokens:      cr.Usage.TotalTokens,
-		},
+		Message:      msg,
+		Usage:        usage,
 		Model:        cr.Model,
 		FinishReason: finish,
 	}, nil
 }
 
+func normalizeUsage(prompt, completion, total int) (gobellim.Usage, error) {
+	p := max(0, prompt)
+	c := max(0, completion)
+	t := max(0, total)
+	if p > math.MaxInt-c {
+		return gobellim.Usage{}, fmt.Errorf("gigachat: usage overflows int")
+	}
+	if sum := p + c; t < sum {
+		t = sum
+	}
+	return gobellim.Usage{PromptTokens: p, CompletionTokens: c, TotalTokens: t}, nil
+}
+
 func (m *Model) accessToken(ctx context.Context) (string, error) {
+	if ctx == nil {
+		return "", fmt.Errorf("gigachat: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if token := m.cachedToken(); token != "" {
 		return token, nil
 	}
@@ -315,7 +381,10 @@ func (m *Model) encodeRequest(req gobellim.Request, stream bool) ([]byte, error)
 		case gobellim.RoleTool:
 			cm.Role = "function"
 		case gobellim.RoleAssistant:
-			if len(msg.ToolCalls) > 0 {
+			if len(msg.ToolCalls) > 1 {
+				return nil, fmt.Errorf("gigachat: history has %d tool calls in one assistant message; GigaChat supports one", len(msg.ToolCalls))
+			}
+			if len(msg.ToolCalls) == 1 {
 				tc := msg.ToolCalls[0]
 				cm.FunctionCall = &functionCall{Name: tc.Name, Arguments: requestArguments(tc.Args)}
 			}
@@ -358,15 +427,16 @@ func (m *Model) encodeRequest(req gobellim.Request, stream bool) ([]byte, error)
 // gobellim omits properties for a tool with no arguments; GigaChat rejects
 // such a function with 422 "Field 'properties' is missing".
 func toolParameters(raw json.RawMessage) json.RawMessage {
-	if len(raw) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return json.RawMessage(`{"type":"object","properties":{}}`)
 	}
 	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return raw
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return trimmed
 	}
 	if _, ok := obj["properties"]; ok {
-		return raw
+		return trimmed
 	}
 	obj["properties"] = json.RawMessage(`{}`)
 	params, err := json.Marshal(obj)
@@ -401,17 +471,14 @@ type functionCall struct {
 // string here with 400 invalid JSON syntax. Empty arguments become {}.
 func requestArguments(args string) json.RawMessage {
 	raw := bytes.TrimSpace([]byte(args))
-	if len(raw) == 0 {
+	if len(raw) == 0 || !json.Valid(raw) {
 		return json.RawMessage(`{}`)
 	}
-	if json.Valid(raw) {
-		return raw
-	}
-	quoted, err := json.Marshal(args)
-	if err != nil {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 		return json.RawMessage(`{}`)
 	}
-	return quoted
+	return raw
 }
 
 // responseFunctionCall accepts both shapes GigaChat uses for arguments: a JSON
@@ -424,8 +491,8 @@ type responseFunctionCall struct {
 
 func (fc responseFunctionCall) argumentsString() string {
 	raw := bytes.TrimSpace(fc.Arguments)
-	if len(raw) == 0 {
-		return ""
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return "{}"
 	}
 	if raw[0] == '"' {
 		var s string
